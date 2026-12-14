@@ -2,35 +2,46 @@
 
 > ⚠️ Não use "Restore Factory Settings" nem `erase-flash`. O script abaixo **faz backup completo dos 16 MB antes** e só escreve bootloader, tabela de partições, `otadata` e o slot `factory`. Os slots OTA com o firmware oficial ficam intactos.
 
-## 1. Preparar (Windows, macOS ou Linux)
+## 1. Preparar (Windows ou Mac)
 
-Instale o **ESP-IDF 5.5.4** ([guia da Espressif](https://docs.espressif.com/projects/esp-idf/en/v5.5.4/esp32s3/get-started/index.html)) e ative o ambiente (`export.ps1` / `. export.sh`).
+O firmware já vem compilado em `firmware/dist/`. Para gravar, basta Python 3:
 
-```bash
-cd firmware
-python tools/build.py                 # gera build/projeto_keyboard.bin
-python tests/run.py                   # testes de host (precisa de g++)
+```powershell
+pip install esptool pyserial
+cd "D:\Projetos\Projeto Keyboard\firmware"
 ```
 
-## 2. Descobrir porta e MAC
+Para recompilar depois de mudar o código, use o ESP-IDF 5.5.4 e `python tools/build.py`. Isso gera `build/`, que pode substituir `dist/` nos comandos abaixo.
 
-Com o firmware de fábrica, ligue o teclado por USB **com cabo de dados**.
-1. Liste as portas: `python -m serial.tools.list_ports -v`
-2. Abra o terminal serial a 115200 (`python -m serial.tools.miniterm COM27 115200`), envie `STATUS` e anote o `base_mac`. Feche o terminal.
+## 2. Entrar em modo download e ler o MAC
 
-> Se o firmware de fábrica não responder a `STATUS`, use `esptool --port COMx read_mac` com o teclado em modo download.
+Ligue o teclado por USB **com cabo de dados** (ligado e com o firmware de fábrica).
 
-## 3. Entrar em modo download e gravar
-
-```bash
-python tools/enter_download.py --port COM27          # mostra a nova porta ROM (ex.: COM28)
-python tools/flash.py --port COM28 --expected-mac AA:BB:CC:DD:EE:FF \
-    --build-dir build --backup-dir device-backups
+```powershell
+python -m serial.tools.list_ports -v              # descubra a porta (ex.: COM27)
+python tools/enter_download.py --port COM27       # reinicia em modo ROM e mostra a nova porta (ex.: COM28)
+python -m esptool --chip esp32s3 --port COM28 --before no_reset --after no_reset read_mac
 ```
 
-O `flash.py` confere o MAC, lê e verifica os 16 MB em `device-backups/<data>-<MAC>/flash.bin` e só então grava. **Guarde esse backup**: ele tem seus pareamentos e a imagem original. `device-backups/` está no `.gitignore`.
+Anote o `MAC` exibido.
 
-Ao reiniciar, envie `STATUS` pelo serial: `version` deve ser `0.1.0-projeto-keyboard` e `firmwareFamily` deve ser `projeto-keyboard`.
+> Se o `enter_download.py` não achar a porta ROM: desligue o teclado, segure **BOOT** (se a sua placa expuser esse botão) ou use o modo download do site do fabricante. Depois rode o `read_mac`.
+
+## 3. Gravar (com backup automático)
+
+```powershell
+python tools/flash.py --port COM28 --expected-mac AA:BB:CC:DD:EE:FF --build-dir dist --backup-dir device-backups
+```
+
+O `flash.py` faz, nesta ordem:
+
+1. Confere o MAC.
+2. Lê os 16 MB e verifica a leitura bloco a bloco em `device-backups/<data>-<MAC>/flash.bin`.
+3. Só então grava os 4 arquivos (aprox. 650 KB).
+
+**Guarde esse backup**: ele tem a imagem original. A pasta `device-backups/` está no `.gitignore`.
+
+Ao reiniciar, o teclado aparece como **Projeto Keyboard**. Sem o app, ele já funciona como teclado plug and play (ex.: ✓ = Cmd+Enter, joystick = setas). Para conferir, abra o serial e envie `STATUS`: deve vir `"version":"0.1.0-projeto-keyboard"`. Ou rode `python ../tools/pk_cli.py monitor`.
 
 ## 4. Atualizar depois
 
