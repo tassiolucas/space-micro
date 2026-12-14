@@ -1,0 +1,12 @@
+// Atalhos para usar o teclado SEM o app (modo plug and play).
+// Cole em: Cursor > Command Palette > "Preferences: Open Keyboard Shortcuts (JSON)".
+// As teclas de agente mandam Ctrl+Opt+Cmd+1..6. Troque "command" pelo comando que quiser:
+// use "Projeto Keyboard: Listar comandos de chat/agente" para ver os IDs da sua versão.
+[
+  { "key": "ctrl+alt+cmd+1", "command": "workbench.action.openEditorAtIndex1" },
+  { "key": "ctrl+alt+cmd+2", "command": "workbench.action.openEditorAtIndex2" },
+  { "key": "ctrl+alt+cmd+3", "command": "workbench.action.openEditorAtIndex3" },
+  { "key": "ctrl+alt+cmd+4", "command": "workbench.action.openEditorAtIndex4" },
+  { "key": "ctrl+alt+cmd+5", "command": "workbench.action.openEditorAtIndex5" },
+  { "key": "ctrl+alt+cmd+6", "command": "workbench.action.openEditorAtIndex6" }
+]

@@ -1,0 +1,23 @@
+menu "Projeto Keyboard"
+
+config PK_COMPAT_CODEX_IDENTITY
+    bool "Usar a identidade USB/BLE de compatibilidade Codex Micro (303A:8360)"
+    default n
+    help
+        Desligado (padrão): o teclado aparece como "Projeto Keyboard" (303A:8362),
+        assim o ChatGPT Desktop e o Work Louder Input não disputam o aparelho com o
+        nosso app. Ligue só para testar com hosts que esperam a identidade Codex Micro.
+
+config PK_HEARTBEAT_TIMEOUT_MS
+    int "Tempo sem heartbeat do app antes de voltar ao modo teclado (ms)"
+    default 3000
+    range 1000 30000
+
+config PK_FALLBACK_KEYBOARD
+    bool "Enviar atalhos de teclado quando o app do Mac não estiver ligado"
+    default y
+    help
+        Modo plug and play: sem o app, as teclas viram atalhos do Cursor
+        (ver main/app/fallback_keymap.hpp).
+
+endmenu
