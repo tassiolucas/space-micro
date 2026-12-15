@@ -314,10 +314,10 @@ Recompilar o firmware (só se mudar o código): ESP-IDF **5.5.4** e `python tool
 Seja honesto ao reportar estado; o checklist completo está em [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#verificação-no-aparelho).
 
 - **Sincronização do esforço (knob) com o Cursor está em depuração ativa:** o laço fechado (`EffortController` + `cycleN` da extensão 0.2.0 + verificação no banco) foi implementado, mas o dono relatou oscilação do anel/seletor ao girar o knob. Não presuma que funciona.
-- Não confirmados em hardware/Mac: modo (↗/⚡ conforme o perfil) e a ordem exata de `cycleMode`, `glass.togglePanel`, joystick esquerda/direita, espelhamento de modelo/modo, status dos agentes pelos hooks, Bluetooth (canal vendor), troca de IDE e presets de VS Code/Zed, toque longo/curto nas teclas de agente na janela de agentes, e o fallback plug and play (atalhos após ~3 s sem heartbeat).
+- Não confirmados em hardware/Mac: modo (⚡ no mapa padrão) e a ordem exata de `cycleMode`, `glass.togglePanel`, joystick esquerda/direita, espelhamento de modelo/modo, status dos agentes pelos hooks, Bluetooth (canal vendor), troca de IDE e presets de VS Code/Zed, toque longo/curto nas teclas de agente na janela de agentes, e o fallback plug and play (atalhos após ~3 s sem heartbeat).
 - Confirmados: knob escolhe/lê modelo no Mac e o seletor com `cmd+/` (conferido), 13 teclas, clique do knob, joystick e touch no Windows (`sm_cli.py monitor`), sentido do knob.
 - O formato do `state.vscdb` (esforço, modo, conversas) foi conferido no Cursor 3.34 do **Windows**; no Mac presume-se o mesmo formato. Se o Cursor mudar o esquema, a leitura pode falhar.
-- Divergências conhecidas na documentação interna (vale o código): `CLAUDE.md` e textos antigos descrevem ⚡ como esforço e ↗ como modo; no mapa padrão atual ⚡ = próximo modo e ↗ = chat lateral, e o knob girando = esforço. Há textos que citam touch "3 s" para o bond BLE; o firmware usa 8 s. A contagem de LEDs aparece como 21 em `docs/HARDWARE.md` e 24 em `docs/ARCHITECTURE.md`.
+- Pendência de firmware: no plug and play (sem app) ↗ ainda é o próximo modo e ⚡ o esforço, o oposto do mapa com app (⚡ = modo, ↗ = chat lateral). Será alinhado depois.
 - Passos 8 e 9 e o caminho do `keybindings.json` seguem o comportamento padrão de VS Code/Cursor e o código do instalador; `--install-extension`/`--uninstall-extension` são do CLI da família VS Code (o instalador do app usa `--install-extension ... --force`).
 
 ## Licença e créditos

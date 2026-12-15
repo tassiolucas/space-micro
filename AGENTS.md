@@ -24,26 +24,27 @@ Descrevem o comportamento **atual**. Quando o código e o texto discordam e não
 1. **Arquitetura**: firmware próprio + app Swift nativo na barra de menus + hooks do Cursor + extensão ponte.
 2. **6 teclas de agente** (fileira de cima, AG00–AG05): **toque longo** (~0,6 s) vincula a tecla à conversa do agente em foco (toque longo de novo na mesma conversa desvincula); **toque curto** foca a conversa; o LED mostra o status vindo dos hooks. Os slots são chaveados pelo **id da conversa** (`composerId`), nunca pelo título; o título mostrado é o real, lido do banco.
 3. **Knob girando = esforço do modelo, em laço fechado** (`SMCore/EffortController`): cada clique move um alvo (trava nas pontas, sem dar a volta); o app espera o knob parar (~180 ms), manda **um** envio até o alvo (extensão 0.2.0, mensagem `cycleN`, sem ativar o Cursor; sem extensão, teclas só com o Cursor em foco), espera ~800 ms e confere no banco (até 2 reenvios, depois adota o valor do banco); leituras do banco durante o envio/assentamento são ignoradas. Anel e ⚡ acendem na cor do alvo na hora. Clique do knob = Enter.
-4. **Modo do agente**: uma tecla de comando cicla o modo, um passo por clique (`cycleMode`). O touch (mesmo segurado) + knob é o knob normal. O fundo do aparelho assume a cor do modo. Qual tecla (⚡ ou ↗) faz isso no mapa padrão está em "Divergências em aberto".
-5. **Teclas de comando apagadas**; só acendem as que mostram algo (⚡ e/ou ↗ conforme o perfil: cor do esforço, azul → vermelho, ou do modo). ✎ foca o chat; ↵ (ACT12) = Enter / Add to Chat com texto selecionado / **Cmd+Enter**; clique do knob = Enter. O app espelha modelo/modo/esforço reais do Cursor quando o teclado está parado.
+4. **Modo do agente**: uma tecla de comando cicla o modo, um passo por clique (`cycleMode`). O touch (mesmo segurado) + knob é o knob normal. O fundo do aparelho assume a cor do modo. No mapa padrão é a tecla ⚡ (ACT06); ↗ (ACT09) é o chat lateral (decisão 12).
+5. **Teclas de comando apagadas**; só acendem as que mostram algo (no mapa padrão só o ⚡, na cor do modo; se uma tecla for configurada como esforço, a cor do esforço, azul → vermelho). ✎ foca o chat; ↵ (ACT12) = Enter / Add to Chat com texto selecionado / **Cmd+Enter**; clique do knob = Enter. O app espelha modelo/modo/esforço reais do Cursor quando o teclado está parado.
 6. **Perfis 1–3**: touch segurado ≥ 1,5 s **sem outra entrada** troca 1→2→3→1 no firmware (NVS; o anel pisca N vezes; vale com e sem app). Com o app, o que cada tecla faz vem do perfil ativo (`profiles.json`). Cada perfil controla uma IDE (`Profile.ide`); só o Cursor tem controle completo (VS Code/Zed: só atalhos).
 7. **Joystick**: setas sem o app. Com o app, cada direção é configurável por perfil; padrão: esquerda/direita = abre/fecha a barra lateral/painel direito, cima/baixo = modelo anterior/seguinte no seletor ao vivo. Lista/menu/pergunta aberta ou **touch segurado** = setas. O joystick não tem clique.
-8. **Sem o app (plug and play)**: ~3 s sem `sm.hello` o teclado vira HID comum. Knob = seletor de modelo (Mod+/ e setas, Enter automático após ~1 s; clique = Enter); ⚡ + knob = ciclar o parâmetro do modelo (janela de ~3 s); ↗ = próximo modo (Mod+L, ~250 ms depois Shift+Tab). O sistema do host (Mac/Windows, padrão Mac) é um ajuste guardado na NVS: touch + ↵ (ACT12) alterna. Mapa completo no README.
+8. **Sem o app (plug and play)**: ~3 s sem `sm.hello` o teclado vira HID comum. Knob = seletor de modelo (Mod+/ e setas, Enter automático após ~1 s; clique = Enter); ⚡ + knob = ciclar o parâmetro do modelo (janela de ~3 s); ↗ = próximo modo (Mod+L, ~250 ms depois Shift+Tab). O sistema do host (Mac/Windows, padrão Mac) é um ajuste guardado na NVS: touch + ↵ (ACT12) alterna. Mapa completo no README. **O mapa do fallback ainda difere do app: ver "Pendência de firmware" abaixo.**
 9. **Touch segurado ≥ 8 s sem outra entrada** apaga o bond BLE (o perfil troca em 1,5 s, antes, no mesmo toque).
 10. **Identidade USB/BLE própria `303A:8362` "Space Micro"**, para o ChatGPT Desktop não disputar o aparelho. A flag `--compat-codex` volta para `303A:8360`.
 11. O app **nunca escreve** no `state.vscdb` do Cursor (aberto `mode=ro`).
 
+12. **Significado das teclas:** ⚡ = troca de modo do agente (próximo modo); ↗ = chat lateral (Cmd+Shift+S). É o que `Profile.swift` já faz. Textos que digam ⚡ = esforço ou ↗ = modo estão obsoletos.
+13. **Apagar o bond BLE = touch segurado ≥ 8 s** (segue o firmware, `bond_erase_ms = 8000`); a troca de perfil em 1,5 s acontece antes, no mesmo toque. A UI diz 8 s.
+14. **21 LEDs** (segue o firmware, `pixel_count = 21` em `pins.hpp`): anel 0–7, comandos 8–14, agentes 15–20.
+15. **Knob na UI:** girar = esforço do modelo, um nível por clique; clicar = Enter. O texto de `ConfigStrings.knobRotateInfo` reflete isso.
+
+**Pendência de firmware (fallback sem app):** o firmware ainda tem ↗ = próximo modo (Mod+L e depois Shift+Tab) e ⚡ = esforço/raciocínio (janela de ~3 s), o oposto da decisão 12. Com o app o mapa é o da decisão 12. A alinhar depois, em tarefa própria de firmware: ⚡ = próximo modo, ↗ = chat lateral (Mod+Shift+S). Até lá, README e ARCHITECTURE descrevem o fallback como ele é hoje.
+
 Histórico (só contexto): em 14/12 o knob escolhia o modelo e ⚡ + knob o esforço (janela de 3 s). Em 15/12 o knob passou a ser o esforço em laço fechado, o seletor de modelo passou ao joystick (cima/baixo), e o touch + knob deixou de trocar modo. As notas antigas do CLAUDE.md descrevendo "⚡ abre janela de 3 s" e "knob = modelo" estão obsoletas.
 
-## Divergências em aberto (perguntar ao Tássio)
+## Divergências em aberto
 
-Não escolha por conta própria; pergunte antes de alterar código ou texto de qualquer um dos lados.
-
-1. **Padrão de ⚡ e ↗.** Código (`mac/Sources/SMCore/Profile.swift`, `defaultKeys`, migração v4→v5): ⚡ (ACT06) = próximo modo, ↗ (ACT09) = chat lateral (Cmd+Shift+S). O CLAUDE.md anterior dizia ⚡ = esforço e ↗ = modo (e a janela de 3 s). Na documentação interna só o README atual descreve o mapa do código.
-2. **Tempo do touch para apagar o bond BLE.** Firmware: 8 s (`bond_erase_ms = 8000` em `firmware/main/app/agent_keymap.hpp`). Texto da UI: "Segurar 3 s ou mais" (`ConfigStrings.touchLong` em `mac/Sources/SMCore/ConfigStrings.swift`).
-3. **Quantidade de LEDs.** `docs/HARDWARE.md` e `firmware/main/board/pins.hpp` (`pixel_count=21`: anel 0–7, comandos 8–14, agentes 15–20) dizem 21; o diagrama de `docs/ARCHITECTURE.md` diz 24.
-4. **Texto do knob na UI.** `ConfigStrings.knobRotateInfo` diz "Escolhe o modelo do Cursor. Com ⚡ acionado, ajusta o esforço.", mas o knob padrão é o esforço (decisão 3). (Achado a mais; provável texto velho.)
-5. **Contagem de testes** do `SMCore` aparece como 67 em textos antigos; hoje há muitos mais (cerca de 230 funções `test*` em `mac/Tests/SMCoreTests`). Atualizar quando o Tássio confirmar o número que quer citar.
+Nenhuma no momento. As antigas foram resolvidas pelo Tássio (itens 12 a 15 de "Decisões do Tássio"). Se achar texto que contradiga uma decisão, o texto está errado: corrija-o. Contagens de testes não são citadas em lugar nenhum (mudam toda semana); rode `swift test` para ver o número real.
 
 ## Regras de segurança da flash
 

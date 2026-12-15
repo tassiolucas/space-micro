@@ -99,7 +99,7 @@ Layout: toolbar (52) → status strip (46) → corpo = canvas (flex) | inspetor 
    - **Tecla de comando**: Função (busca + lista agrupada: Cursor — aprovar, rejeitar, ciclar esforço, próximo modo Plan/Debug/Multitask/Ask, seletor de modelo, chat lateral; Entrada — ditar, focar chat/escrever, Enter, Cmd+Enter; Agentes — slot; Avançado — atalho personalizado com gravador, nenhum), Cor do LED, Toque longo.
    - **Knob**: Girar (+ modificadores), Girar com ⚡ segurado, Girar com touch segurado, Clicar (+ modificadores), Anel de LEDs.
    - **Joystick**: ação por direção (esquerda/direita/cima/baixo).
-   - **Touch**: segurar 1,5 s = trocar perfil; >= 3 s sem outra entrada = apagar pareamento BLE (fixo, não editável).
+   - **Touch**: segurar 1,5 s = trocar perfil; >= 8 s sem outra entrada = apagar pareamento BLE (fixo, não editável).
 6. **Estados vazios/erros**: Cursor desconectado → ponto cinza + faixa "Abra o Cursor"; aparelho desconectado → mapa em tom fosco (50%) e inspetor continua editável; conflito de atalho → campo com borda `warn` e texto de ajuda.
 
 ### 4.1 Decisões do PO
