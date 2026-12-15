@@ -3,17 +3,21 @@
 // por um socket Unix local. Uma mensagem JSON por linha.
 //   app -> ext: {"type":"exec","id":1,"command":"...","args":[]}
 //               {"type":"listCommands","id":2,"filter":"composer|chat"}
-//               {"type":"cycleN","id":3,"commands":["glass.x","composer.x"],"count":3}
-//                 runs the first available command `count` times back to back, awaiting each
+//               {"type":"cycleN","id":3,"commands":["glass.x","composer.x"],"count":3,"ttlMs":4900}
+//                 runs the first available command `count` times, awaiting each. "First available" is
+//                 decided from the registered command list (no command is run to probe it), so exactly
+//                 `count` executions happen. Past `ttlMs` after arrival the request is dropped (the app
+//                 has given up on it and would re-plan: running it late would press twice).
 //   ext -> app: {"type":"hello","client":"cursor-extension",...}
 //               {"type":"result","id":1,"ok":true}
-//               {"type":"result","id":3,"ok":true,"done":3,"command":"..."}   (done = runs that finished)
+//               {"type":"result","id":3,"ok":true,"done":3,"requested":3,"command":"...","elapsedMs":41}
+//                 (done = runs that finished; error "expired" = skipped or stopped because of ttlMs)
 const vscode = require('vscode');
 const net = require('net');
 const os = require('os');
 const path = require('path');
 
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 const CAPABILITIES = ['cycleN'];
 const SOCK = path.join(os.homedir(), 'Library', 'Application Support', 'SpaceMicro', 'bridge.sock');
 let socket = null;
@@ -30,36 +34,63 @@ function setStatus(connected) {
   status.tooltip = connected ? 'Space Micro: conectado ao app' : 'Space Micro: app não encontrado (clique para tentar de novo)';
 }
 
+let sink = null;   // tests capture replies here instead of the socket
 function send(obj) {
+  if (sink) { sink(obj); return; }
   if (socket && !socket.destroyed) socket.write(JSON.stringify(obj) + '\n');
 }
 
 let commandCache = null;
 let cycleChain = Promise.resolve();   // cycleN requests run one after another, in arrival order
 const MAX_CYCLES = 12;
+const PRESS_GAP_MS = 30;   // lets Cursor commit one cycle before the next one reads the stored value
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function cycleN(msg) {
-  const list = Array.isArray(msg.commands) ? msg.commands : [];
-  const known = await knownCommands();
-  const target = list.find(c => known.has(c));
-  if (!target) {
-    send({ type: 'result', id: msg.id, ok: false, done: 0, error: 'nenhum comando disponível' });
+/** First of `list` that is registered. Side-effect free: only reads the command list. */
+async function firstAvailable(list) {
+  let known = await knownCommands();
+  let target = list.find(c => known.has(c));
+  if (!target) {   // the cache may predate a lazily registered command
+    commandCache = null;
+    known = await knownCommands();
+    target = list.find(c => known.has(c));
+  }
+  return target;
+}
+
+async function cycleN(msg, receivedAt) {
+  const started = Date.now();
+  const ttl = Number(msg.ttlMs) > 0 ? Number(msg.ttlMs) : 0;
+  const expired = () => ttl > 0 && Date.now() - receivedAt > ttl;
+  const count = Math.max(0, Math.min(Math.floor(Number(msg.count)) || 0, MAX_CYCLES));
+  if (expired()) {
+    log(`cycleN id=${msg.id} expirou na fila (${started - receivedAt} ms > ${ttl} ms): não executado`);
+    send({ type: 'result', id: msg.id, ok: false, done: 0, requested: count, error: 'expired' });
     return;
   }
-  const count = Math.max(0, Math.min(Math.floor(Number(msg.count)) || 0, MAX_CYCLES));
+  const target = await firstAvailable(Array.isArray(msg.commands) ? msg.commands : []);
+  if (!target) {
+    log(`cycleN id=${msg.id}: nenhum comando disponível entre ${JSON.stringify(msg.commands)}`);
+    send({ type: 'result', id: msg.id, ok: false, done: 0, requested: count, error: 'nenhum comando disponível' });
+    return;
+  }
+  log(`cycleN id=${msg.id} comando=${target} pedido=${count} (na fila ${started - receivedAt} ms)`);
   let done = 0;
   let error;
   while (done < count) {
+    if (done > 0 && expired()) { error = 'expired'; break; }
     try {
-      await vscode.commands.executeCommand(target, ...(msg.args || []));
+      await vscode.commands.executeCommand(target, ...(msg.args || []));   // never retried: a throw ends the burst
       done += 1;
     } catch (e) {
       error = String(e && e.message || e);
-      log(`cycleN ${target} falhou após ${done}/${count}: ${error}`);
       break;
     }
+    if (done < count) await sleep(PRESS_GAP_MS);
   }
-  send({ type: 'result', id: msg.id, ok: done === count, done, command: target, error });
+  const elapsedMs = Date.now() - started;
+  log(`cycleN id=${msg.id} comando=${target} pedido=${count} executado=${done} em ${elapsedMs} ms${error ? ' erro=' + error : ''}`);
+  send({ type: 'result', id: msg.id, ok: done === count, done, requested: count, command: target, elapsedMs, error });
 }
 
 async function knownCommands() {
@@ -92,7 +123,8 @@ async function handle(msg) {
       send({ type: 'result', id: msg.id, ok: false, error: String(e && e.message || e) });
     }
   } else if (msg.type === 'cycleN') {
-    cycleChain = cycleChain.then(() => cycleN(msg)).catch(e => log(`cycleN erro: ${e && e.message}`));
+    const receivedAt = Date.now();
+    cycleChain = cycleChain.then(() => cycleN(msg, receivedAt)).catch(e => log(`cycleN erro: ${e && e.message}`));
   } else if (msg.type === 'closeActiveEditor') {
     const activeTab = vscode.window.tabGroups && vscode.window.tabGroups.activeTabGroup && vscode.window.tabGroups.activeTabGroup.activeTab;
     if (!activeTab) {
@@ -162,4 +194,8 @@ function activate(context) {
 
 function deactivate() { disposed = true; if (socket) socket.destroy(); }
 
-module.exports = { activate, deactivate };
+module.exports = {
+  activate,
+  deactivate,
+  _test: { cycleN, firstAvailable, setSink: fn => { sink = fn; }, resetCache: () => { commandCache = null; } },
+};

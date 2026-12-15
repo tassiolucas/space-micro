@@ -83,7 +83,15 @@ final class AppModel: ObservableObject {
     private static let snapshotEveryMs: Int64 = 750
     private var timer: Timer?
 
-    private func now() -> Int64 { Int64(ProcessInfo.processInfo.systemUptime * 1000) }
+    private static func clockMs() -> Int64 { Int64(ProcessInfo.processInfo.systemUptime * 1000) }
+    private func now() -> Int64 { Self.clockMs() }
+
+    /// Append-only trace of the whole effort path (~/Library/Logs/SpaceMicro/effort.log).
+    private let effortLog = EffortLogFile(url: Paths.effortLog)
+
+    private func trace(_ event: EffortTraceEvent) {
+        effortLog.append(EffortTrace.line(event, state: effort.traceState, at: Date()))
+    }
 
     func start() {
         loadCursorModels()
@@ -116,7 +124,13 @@ final class AppModel: ObservableObject {
         }
 
         bridge.onHook = { [weak self] obj in self?.hook(obj) }
-        bridge.onExtension = { [weak self] connected in self?.extensionConnected = connected }
+        bridge.onExtension = { [weak self] connected in
+            guard let self else { return }
+            self.extensionConnected = connected
+            self.trace(.note(connected
+                ? "bridge extension connected, version \(self.bridge.extensionVersion), cycleN \(self.bridge.supportsCycleN)"
+                : "bridge extension disconnected"))
+        }
         do { try bridge.start(path: Paths.socket) } catch { note("Falha ao abrir o socket da ponte: \(error)") }
 
         // .common (not the default mode) so menus, modal alerts and event tracking do not stop the
@@ -732,7 +746,9 @@ final class AppModel: ObservableObject {
         var moved = false
         var needsReading = false
         for _ in 0..<abs(delta) {
-            switch effort.controller.detent(direction, now: t) {
+            let result = effort.controller.detent(direction, now: t)
+            trace(.detent(delta: direction, outcome: Self.traceName(of: result)))
+            switch result {
             case .moved: moved = true
             case .needsReading: needsReading = true
             case .atEdge: beep(500, 40)
@@ -743,12 +759,23 @@ final class AppModel: ObservableObject {
         effortChanged(flash: moved)
     }
 
+    private static func traceName(of detent: EffortController.Detent) -> String {
+        switch detent {
+        case .unsupported: return "unsupported"
+        case .atEdge: return "at-edge"
+        case .needsReading: return "needs-reading"
+        case .moved(let level): return "moved-to=\(level)"
+        }
+    }
+
     /// Plans and sends effort presses, and asks for a database reading when one is due.
     private func effortTick(now t: Int64) {
         switch effort.controller.tick(now: t) {
         case .verificationTimedOut:
+            trace(.verification("timed out without a trusted reading"))
             effortChanged(flash: false)
         case .unknownGaveUp:
+            trace(.verification("gave up: level unknown and unreadable"))
             note("Não consegui ler o esforço do Cursor")
             beep(400, 60)
             effortChanged(flash: false)
@@ -765,9 +792,13 @@ final class AppModel: ObservableObject {
         if let burst = keystrokeBurst, effortKeys.isEmpty {
             keystrokeBurst = nil
             effort.controller.delivered(succeeded: burst.sent, now: t)
+            trace(.ack(done: burst.sent, planned: burst.planned, command: "keystroke", error: nil, latencyMs: nil))
         }
         let presses = effort.controller.plan(now: t)
-        if presses > 0 { sendEffort(presses) }
+        if presses > 0 {
+            trace(.planned(presses: presses))
+            sendEffort(presses)
+        }
         if effort.controller.wantsReading(now: t), t - lastLiveSyncAt >= Self.effortReadEveryMs {
             syncWithCursor(now: t, force: true)
         }
@@ -777,13 +808,30 @@ final class AppModel: ObservableObject {
     /// are acknowledged with the number that landed; the keystroke fallback is paced.
     private func sendEffort(_ presses: Int) {
         guard drivesCursor else { abandonEffort("Esforço só existe no Cursor"); return }
-        guard bridge.supportsCycleN else { startKeystrokeBurst(presses); return }
-        bridge.cycle(commands: Self.effortCommands, count: presses) { [weak self] done, error in
+        guard bridge.supportsCycleN else {
+            trace(.fallback("extension without cycleN: keystrokes"))
+            startKeystrokeBurst(presses)
+            return
+        }
+        trace(.route("bridge cycleN", presses: presses))
+        bridge.cycle(commands: Self.effortCommands, count: presses) { [weak self] reply in
             guard let self else { return }
-            // Not delivered at all (command missing, bridge gone): try the keys. A timeout is
-            // different: the cycles may have run, so let the database reading decide.
-            if done == 0, let error, error != "timeout" { self.startKeystrokeBurst(presses); return }
-            self.effort.controller.delivered(succeeded: done, now: self.now())
+            self.trace(.ack(done: reply.done, planned: presses, command: reply.command, error: reply.error,
+                            latencyMs: reply.latencyMs))
+            if reply.timedOut {
+                // The cycles may have run (or still run): never replay them. Re-read where Cursor is.
+                self.trace(.fallback("timeout: delivery unknown, re-reading the level before planning again"))
+                self.effort.controller.deliveryUnknown(now: self.now())
+                self.effortChanged(flash: false)
+                return
+            }
+            // Not delivered at all (command missing, bridge gone): try the keys.
+            if reply.done == 0, reply.error != nil {
+                self.trace(.fallback("bridge delivered nothing (\(reply.error ?? "?")): keystrokes"))
+                self.startKeystrokeBurst(presses)
+                return
+            }
+            self.effort.controller.delivered(succeeded: reply.done, now: self.now())
             self.effortChanged(flash: false)
         }
     }
@@ -793,6 +841,7 @@ final class AppModel: ObservableObject {
             abandonEffort("Cursor fora de foco: esforço não enviado")
             return
         }
+        trace(.route("keystroke", presses: presses))
         keystrokeBurst = (presses, 0)
         for _ in 0..<presses { effortKeys.push(.cycle) }
     }
@@ -802,8 +851,14 @@ final class AppModel: ObservableObject {
         guard canAct, canSendKeys else { return false }
         keystrokeBurst?.sent += 1
         if drivesCursor, bridge.extensionConnected {
-            bridge.executeFirst(commands: Self.effortCommands) { [weak self] ok, _ in
+            bridge.executeFirst(commands: Self.effortCommands) { [weak self] ok, error in
                 guard let self, !ok else { return }
+                // A timeout may still run the command later: pressing the key too would cycle twice.
+                guard error != "timeout" else {
+                    self.trace(.fallback("executeFirst timed out: no extra keystroke (the command may still run)"))
+                    return
+                }
+                self.trace(.fallback("executeFirst failed (\(error ?? "?")): keystroke"))
                 self.run(self.config.cycleParameter)
             }
         } else {
@@ -832,6 +887,7 @@ final class AppModel: ObservableObject {
         effortSummary = effort.summary
         lightsDirty = true
         guard flash, let rgb = effortRGB else { return }
+        trace(.ring(rgb: rgb, reason: "effort \(effort.summary ?? "?")"))
         flashRing(rgb: rgb, ms: Self.effortRingMs)
         if let summary = effort.summary { note("Esforço: \(summary)") }
     }
@@ -952,12 +1008,13 @@ final class AppModel: ObservableObject {
         guard drivesCursor, force || t - lastInputAt >= Self.liveSyncQuietMs, let id = snapshot.selectedAgent else { return }
         let store = self.store
         storeQueue.async { [weak self] in
+            let sampledAt = Self.clockMs()
             let live = store.liveState(ofConversation: id)
             DispatchQueue.main.async {
                 guard let self, force || self.now() - self.lastInputAt >= Self.liveSyncQuietMs else { return }
                 self.adopt(mode: live.mode, flash: false)
                 self.adopt(modelID: live.modelID)
-                self.adopt(parameters: live.parameters, modelID: live.modelID)
+                self.adopt(parameters: live.parameters, modelID: live.modelID, sampledAt: sampledAt)
             }
         }
     }
@@ -983,19 +1040,41 @@ final class AppModel: ObservableObject {
     }
 
     /// A database reading: the controller trusts it only when no press is in flight or settling.
-    private func adopt(parameters: [String: String], modelID: String?) {
+    private func adopt(parameters: [String: String], modelID: String?, sampledAt: Int64) {
         guard case .known = effort.support else { return }
         let before = effort.levelIndex
         let reading = effortReading(parameters: parameters, modelID: modelID)
-        switch effort.controller.observe(reading, now: now()) {
+        let observation = effort.controller.observe(reading, now: now(), takenAt: sampledAt)
+        // Idle readings (nothing pending) are not logged: they would drown the log twice a second.
+        let verdict = Self.traceName(of: observation)
+        if effort.controller.isBusy || (observation != .ignored && observation != .unchanged) {
+            trace(.reading(raw: reading, verdict: verdict, note: effort.controller.lastNote))
+        }
+        switch observation {
         case .ignored, .unchanged:
             break
         case .adopted:
             effortChanged(flash: before != nil && effort.levelIndex != before)
         case .gaveUp:
+            trace(.verification("gave up: Cursor's level adopted as the truth"))
             effortChanged(flash: true)   // verification landed on another level than the knob's
-        case .confirmed, .retry:
+        case .confirmed:
+            trace(.verification("confirmed"))
             effortChanged(flash: false)
+        case .retry:
+            trace(.verification("mismatch kept stable: planning another burst"))
+            effortChanged(flash: false)
+        }
+    }
+
+    private static func traceName(of observation: EffortController.Observation) -> String {
+        switch observation {
+        case .ignored: return "ignored"
+        case .unchanged: return "unchanged"
+        case .adopted(let level): return "adopted=\(level)"
+        case .confirmed: return "confirmed"
+        case .retry: return "retry"
+        case .gaveUp(let level): return "gave-up-adopted=\(level)"
         }
     }
 
@@ -1014,6 +1093,7 @@ final class AppModel: ObservableObject {
 
     /// A different conversation is selected: drop what was read for the previous one.
     private func conversationChanged() {
+        trace(.note("conversation changed: effort state forgotten"))
         modeGuard.reset()
         effort.forgetLevel()
         effortKeys.clear()
@@ -1160,6 +1240,15 @@ final class AppModel: ObservableObject {
             if list.isEmpty { self?.note("Extensão ponte não respondeu") }
             else { NSWorkspace.shared.open(url); self?.note("\(list.count) comandos salvos em \(url.path)") }
         }
+    }
+
+    /// Diagnóstico: copies the last lines of the effort trace to the clipboard.
+    func copyEffortLog() {
+        let text = effortLog.tail(lines: 200)
+        guard !text.isEmpty else { note(EffortDiagnosticsStrings.logEmpty); return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        note(EffortDiagnosticsStrings.logCopied)
     }
 
     func openConfig() {
