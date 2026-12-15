@@ -10,6 +10,7 @@ import unittest
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "tools"))
 
+import backup_store  # noqa: E402
 import checksum_manifest  # noqa: E402
 import enter_download  # noqa: E402
 
@@ -135,6 +136,68 @@ class EnterDownloadTest(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             enter_download.touch_1200_baud("COM27", broken, SerialError, sleep=lambda _: None)
+
+
+MAC = "7C4FAD0EC3AC"
+OTHER_MAC = "AABBCCDDEEFF"
+
+
+class BackupStoreTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def make(self, name, data=b"\0" * backup_store.FLASH_SIZE, digest=None, with_digest=True):
+        folder = self.root / name
+        folder.mkdir()
+        if data is not None:
+            (folder / "flash.bin").write_bytes(data)
+        if with_digest:
+            value = sha(data or b"") if digest is None else digest
+            (folder / "sha256.txt").write_text(f"{value}  flash.bin\n")
+        return folder
+
+    def test_finds_valid_backup_of_the_mac(self):
+        folder = self.make(f"20261214-210131-{MAC}")
+        self.assertEqual(backup_store.find_verified(self.root, MAC), folder)
+
+    def test_newest_valid_backup_wins(self):
+        self.make(f"20261214-210131-{MAC}")
+        newest = self.make(f"20261215-100000-{MAC}")
+        self.assertEqual(backup_store.find_verified(self.root, MAC), newest)
+
+    def test_ignores_empty_partial_mismatched_and_other_mac_folders(self):
+        self.make(f"20261214-000001-{MAC}", data=None, with_digest=False)
+        self.make(f"20261214-000002-{MAC}", data=b"\0" * 1000)
+        self.make(f"20261214-000003-{MAC}", digest="0" * 64)
+        self.make(f"20261214-000004-{MAC}", with_digest=False)
+        self.make(f"20261214-000005-{OTHER_MAC}")
+        self.make(f"20261214-000006-{MAC}.partial")
+        (self.root / "stray.txt").write_text("x")
+        self.assertIsNone(backup_store.find_verified(self.root, MAC))
+
+    def test_invalid_newer_backup_falls_back_to_older_valid_one(self):
+        older = self.make(f"20261214-210131-{MAC}")
+        self.make(f"20261215-100000-{MAC}", data=None, with_digest=False)
+        self.assertEqual(backup_store.find_verified(self.root, MAC), older)
+
+    def test_missing_backup_dir_has_no_backup(self):
+        self.assertIsNone(backup_store.find_verified(self.root / "absent", MAC))
+
+    def test_force_backup_never_reuses_an_existing_one(self):
+        folder = self.make(f"20261214-210131-{MAC}")
+        self.assertEqual(backup_store.choose(self.root, MAC, force=False), folder)
+        self.assertIsNone(backup_store.choose(self.root, MAC, force=True))
+
+    def test_partial_path_is_not_a_backup_folder(self):
+        work = backup_store.partial_path(self.root / f"20261214-210131-{MAC}")
+        work.mkdir()
+        (work / "flash.bin").write_bytes(b"\0" * backup_store.FLASH_SIZE)
+        (work / "sha256.txt").write_text(f"{sha(b'0' * 0 + bytes(backup_store.FLASH_SIZE))}  flash.bin\n")
+        self.assertIsNone(backup_store.find_verified(self.root, MAC))
+        backup_store.discard(work)
+        self.assertFalse(work.exists())
 
 
 if __name__ == "__main__":

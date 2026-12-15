@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks the files and the chip identity, backs up the whole flash, then writes fixed offsets; never erases the chip."""
+"""Checks the files and the chip identity, backs up the whole flash once per device, then writes fixed offsets; never erases the chip."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -8,6 +8,7 @@ import subprocess
 import sys
 import esptool
 from datetime import datetime
+import backup_store
 import checksum_manifest
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -15,6 +16,7 @@ parser.add_argument("--port", required=True, help="ROM download port")
 parser.add_argument("--expected-mac", required=True, help="base_mac from STATUS, or the confirmed chip MAC of this unit")
 parser.add_argument("--build-dir", type=Path, required=True, help="IDF build directory or a directory of prebuilt files such as dist")
 parser.add_argument("--backup-dir", type=Path, required=True, help="private device backup directory; do not upload it")
+parser.add_argument("--force-backup", action="store_true", help="make a new full backup even if a verified one of this device exists")
 args = parser.parse_args()
 expected = args.expected_mac.replace(":", "").replace("-", "").upper()
 if not re.fullmatch(r"[0-9A-F]{12}", expected):
@@ -41,28 +43,39 @@ esp = esptool.detect_chip(args.port, 115200, connect_mode="no_reset")
 if bytes(esp.read_mac()).hex().upper() != expected:
     esp._port.close()
     raise SystemExit("chip MAC does not match --expected-mac; nothing was written")
-backup = args.backup_dir.resolve() / f"{datetime.now():%Y%m%d-%H%M%S}-{expected}"
-backup.mkdir(parents=True, exist_ok=False)
-esp = esp.run_stub()
-esp.change_baud(460800)
-# Read the backup in small packets and check every 64 KiB against the chip's digest.
-esp.FLASH_SECTOR_SIZE = 1024
-try:
-    with (backup / "flash.bin").open("wb") as output:
-        for offset in range(0, 0x1000000, 0x10000):
-            block = esp.read_flash(offset, 0x10000)
-            if len(block) != 0x10000 or hashlib.md5(block).hexdigest() != esp.flash_md5sum(offset, len(block)).lower():
-                raise RuntimeError("device backup verification failed; nothing was written")
-            output.write(block)
-            output.flush()
-            if offset % 0x100000 == 0:
-                print(f"backup {offset // 0x100000}/16 MiB", flush=True)
-finally:
+backup_root = args.backup_dir.resolve()
+backup = backup_store.choose(backup_root, expected, args.force_backup)
+if backup:
     esp._port.close()
-data = (backup / "flash.bin").read_bytes()
-if len(data) != 0x1000000:
-    raise SystemExit("backup has the wrong length; nothing was written")
-(backup / "sha256.txt").write_text(hashlib.sha256(data).hexdigest() + "  flash.bin\n", encoding="utf-8")
+    print(f"Verified backup of this device already exists; relying on it, no new backup: {backup}", flush=True)
+else:
+    backup = backup_root / f"{datetime.now():%Y%m%d-%H%M%S}-{expected}"
+    work = backup_store.partial_path(backup)
+    work.mkdir(parents=True, exist_ok=False)
+    try:
+        esp = esp.run_stub()
+        esp.change_baud(460800)
+        # Read the backup in small packets and check every 64 KiB against the chip's digest.
+        esp.FLASH_SECTOR_SIZE = 1024
+        with (work / backup_store.IMAGE).open("wb") as output:
+            for offset in range(0, backup_store.FLASH_SIZE, 0x10000):
+                block = esp.read_flash(offset, 0x10000)
+                if len(block) != 0x10000 or hashlib.md5(block).hexdigest() != esp.flash_md5sum(offset, len(block)).lower():
+                    raise RuntimeError("device backup verification failed; nothing was written")
+                output.write(block)
+                output.flush()
+                if offset % 0x100000 == 0:
+                    print(f"backup {offset // 0x100000}/16 MiB", flush=True)
+        data = (work / backup_store.IMAGE).read_bytes()
+        if len(data) != backup_store.FLASH_SIZE:
+            raise RuntimeError("backup has the wrong length; nothing was written")
+        (work / backup_store.DIGEST).write_text(hashlib.sha256(data).hexdigest() + f"  {backup_store.IMAGE}\n", encoding="utf-8")
+        esp._port.close()
+        work.rename(backup)
+    except BaseException:
+        esp._port.close()
+        backup_store.discard(work)
+        raise
 flash_args = [str(item) for address, name in paths for item in (hex(address), build / name)]
 subprocess.run(command + ["write_flash", "--flash_mode", "dio", "--flash_freq", "80m", "--flash_size", "16MB"] + flash_args, check=True)
 subprocess.run(command + ["verify_flash"] + flash_args, check=True)
@@ -70,4 +83,4 @@ subprocess.run(command + ["verify_flash"] + flash_args, check=True)
 reset = command.copy()
 reset[reset.index("--after") + 1] = "watchdog_reset"
 subprocess.run(reset + ["read_mac"], check=True)
-print("Write and chip verification done. Confirm the boot with the version reported by STATUS; backup saved in:", backup)
+print("Write and chip verification done. Confirm the boot with the version reported by STATUS; backup relied on:", backup)
