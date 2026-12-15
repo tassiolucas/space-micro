@@ -3,13 +3,18 @@
 // por um socket Unix local. Uma mensagem JSON por linha.
 //   app -> ext: {"type":"exec","id":1,"command":"...","args":[]}
 //               {"type":"listCommands","id":2,"filter":"composer|chat"}
+//               {"type":"cycleN","id":3,"commands":["glass.x","composer.x"],"count":3}
+//                 runs the first available command `count` times back to back, awaiting each
 //   ext -> app: {"type":"hello","client":"cursor-extension",...}
 //               {"type":"result","id":1,"ok":true}
+//               {"type":"result","id":3,"ok":true,"done":3,"command":"..."}   (done = runs that finished)
 const vscode = require('vscode');
 const net = require('net');
 const os = require('os');
 const path = require('path');
 
+const VERSION = '0.2.0';
+const CAPABILITIES = ['cycleN'];
 const SOCK = path.join(os.homedir(), 'Library', 'Application Support', 'SpaceMicro', 'bridge.sock');
 let socket = null;
 let retry = null;
@@ -30,6 +35,32 @@ function send(obj) {
 }
 
 let commandCache = null;
+let cycleChain = Promise.resolve();   // cycleN requests run one after another, in arrival order
+const MAX_CYCLES = 12;
+
+async function cycleN(msg) {
+  const list = Array.isArray(msg.commands) ? msg.commands : [];
+  const known = await knownCommands();
+  const target = list.find(c => known.has(c));
+  if (!target) {
+    send({ type: 'result', id: msg.id, ok: false, done: 0, error: 'nenhum comando disponível' });
+    return;
+  }
+  const count = Math.max(0, Math.min(Math.floor(Number(msg.count)) || 0, MAX_CYCLES));
+  let done = 0;
+  let error;
+  while (done < count) {
+    try {
+      await vscode.commands.executeCommand(target, ...(msg.args || []));
+      done += 1;
+    } catch (e) {
+      error = String(e && e.message || e);
+      log(`cycleN ${target} falhou após ${done}/${count}: ${error}`);
+      break;
+    }
+  }
+  send({ type: 'result', id: msg.id, ok: done === count, done, command: target, error });
+}
 
 async function knownCommands() {
   if (!commandCache) commandCache = new Set(await vscode.commands.getCommands(true));
@@ -60,6 +91,8 @@ async function handle(msg) {
       log(`execFirst ${target} falhou: ${e && e.message}`);
       send({ type: 'result', id: msg.id, ok: false, error: String(e && e.message || e) });
     }
+  } else if (msg.type === 'cycleN') {
+    cycleChain = cycleChain.then(() => cycleN(msg)).catch(e => log(`cycleN erro: ${e && e.message}`));
   } else if (msg.type === 'closeActiveEditor') {
     const activeTab = vscode.window.tabGroups && vscode.window.tabGroups.activeTabGroup && vscode.window.tabGroups.activeTabGroup.activeTab;
     if (!activeTab) {
@@ -90,7 +123,7 @@ function connect() {
     socket = s;
     setStatus(true);
     log('conectado ao app');
-    send({ type: 'hello', client: 'cursor-extension', version: '0.1.0',
+    send({ type: 'hello', client: 'cursor-extension', version: VERSION, capabilities: CAPABILITIES,
            workspace: (vscode.workspace.workspaceFolders || []).map(f => f.uri.fsPath) });
   });
   s.on('data', chunk => {

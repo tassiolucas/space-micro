@@ -21,7 +21,7 @@ Responda em **português (Brasil)**. O dono é o Tássio, dev Android/iOS. Ele q
 
 ## Atualização de 15/12/2026 (perfil por IDE)
 
-Cada perfil controla uma IDE (`Profile.ide`); só o Cursor tem controle completo. Knob = esforço, joystick configurável por direção (cima/baixo = seletor de modelo ao vivo por padrão), sync em laço fechado do esforço. Detalhes em `docs/ARCHITECTURE.md`; presets de VS Code e Zed em `ides/`. 188 testes. Esta seção vale mais que as descrições antigas acima (⚡ abrindo janela de 3 s, knob = modelo).
+Cada perfil controla uma IDE (`Profile.ide`); só o Cursor tem controle completo. Knob = esforço, joystick configurável por direção (cima/baixo = seletor de modelo ao vivo por padrão). **Esforço em laço fechado** (`SMCore/EffortController`, 15/12/2026): cada clique move um alvo (sem dar a volta nas pontas), o app espera o knob parar (~180 ms), manda **um** envio até o alvo (extensão ponte 0.2.0, mensagem `cycleN`, sem ativar o Cursor; sem extensão, teclas só com o Cursor em foco), espera ~800 ms e confere no banco (até 2 reenvios, depois adota o valor do banco); leituras do banco durante o envio/assentamento são ignoradas. Anel e ⚡ acendem na cor do alvo na hora. **A extensão precisa ser regerada (`cursor-extension/package.sh`) e reinstalada** (0.2.0). Detalhes em `docs/ARCHITECTURE.md`; presets de VS Code e Zed em `ides/`. Esta seção vale mais que as descrições antigas acima (⚡ abrindo janela de 3 s, knob = modelo).
 
 ## Regras de segurança da flash
 

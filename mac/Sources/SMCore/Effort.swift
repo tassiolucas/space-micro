@@ -131,7 +131,8 @@ public struct OptimisticValue<T: Equatable & Sendable>: Sendable {
     public mutating func reset(_ new: T? = nil) { value = new; stale = []; holdUntil = 0 }
 }
 
-/// What the app knows about the effort of the model in use.
+/// What the app knows about the effort of the model in use: which parameter the key cycles
+/// (`support`) and the closed-loop `controller` that tracks the level and the knob's target.
 public struct EffortTracker: Sendable {
     public static let fallbackLevels = 4
 
@@ -140,15 +141,17 @@ public struct EffortTracker: Sendable {
         case unsupported
         /// The catalog describes the parameter.
         case known(EffortParameter)
-        /// No catalog or unknown model: only a local counter is possible.
+        /// No catalog or unknown model: only a local counter is possible (no readings to verify).
         case unknown
     }
 
     public private(set) var support: Support = .unknown
-    private var current = OptimisticValue<String>()
-    private var counter = OptimisticValue<Int>()
+    public var controller: EffortController
 
-    public init() {}
+    public init() {
+        controller = EffortController(levels: Self.fallbackLevels)
+        controller.assumeUnset()
+    }
 
     public var levelCount: Int? {
         switch support {
@@ -158,31 +161,32 @@ public struct EffortTracker: Sendable {
         }
     }
 
-    /// 0-based level, or nil when unknown or unsupported.
+    /// 0-based level shown (the knob's target while turning), or nil when unknown or unsupported.
     public var levelIndex: Int? {
-        switch support {
-        case .unsupported: return nil
-        case .known(let p): return p.index(of: current.value)
-        case .unknown: return counter.value
-        }
+        guard support != .unsupported, let i = controller.shownIndex, let n = levelCount, i < n else { return nil }
+        return i
     }
 
-    /// Colour of the current level, nil when there is nothing to show.
+    /// Colour of the shown level, nil when there is nothing to show.
     public var rgb: UInt32? {
         guard let i = levelIndex, let n = levelCount else { return nil }
         return EffortRamp.color(index: i, count: n)
     }
 
-    public var currentValue: String? { current.value }
+    /// Parameter value of the shown level (known parameters only).
+    public var currentValue: String? {
+        guard case .known(let p) = support, let i = levelIndex else { return nil }
+        return p.values[i]
+    }
 
     /// "Alto (4/5)" for the menu, nil when unknown.
     public var summary: String? {
         guard let i = levelIndex, let n = levelCount else { return nil }
-        if case .known(let p) = support, let v = current.value { return "\(EffortParameter.label(for: v)) (\(i + 1)/\(p.values.count))" }
+        if let v = currentValue { return "\(EffortParameter.label(for: v)) (\(i + 1)/\(n))" }
         return "Nível \(i + 1)/\(n)"
     }
 
-    /// Switches to another model's parameter; the known value is dropped when the parameter changes.
+    /// Switches to another model's parameter; the known level is dropped when the parameter changes.
     public mutating func setSupport(_ new: Support) {
         guard new != support else { return }
         let sameParameter: Bool
@@ -191,73 +195,12 @@ public struct EffortTracker: Sendable {
         default: sameParameter = false
         }
         support = new
-        if !sameParameter { current.reset(); counter.reset() }
+        if !sameParameter { forgetLevel() }
     }
-
-    /// Takes Cursor's own value as the truth (the app's request did not land).
-    public mutating func adoptReading(_ value: String?) { current.reset(value) }
 
     /// Forgets the level (the conversation or model changed and the new one is not read yet).
-    public mutating func forgetLevel() { current.reset(); counter.reset() }
-
-    /// A reading of the parameter value from Cursor's database. Returns true when the level changed.
-    @discardableResult
-    public mutating func observe(parameterValue: String?, now: Int64) -> Bool {
-        guard case .known = support else { return false }
-        return current.observe(parameterValue, now: now)
-    }
-
-    /// Knob step: how many "cycle parameter" presses to send now. Cursor only cycles forward
-    /// (and wraps), so going down one level takes `count - 1` presses. Stops at both ends.
-    public mutating func step(delta: Int, now: Int64) -> Int {
-        guard delta != 0, let count = levelCount, count > 1 else { return 0 }
-        guard let index = levelIndex else {
-            advance(now: now)
-            return 1
-        }
-        if delta > 0 {
-            guard index < count - 1 else { return 0 }
-            advance(now: now)
-            return 1
-        }
-        guard index > 0 else { return 0 }
-        setLevel(index - 1, now: now)
-        return count - 1
-    }
-
-    private mutating func setLevel(_ index: Int, now: Int64) {
-        switch support {
-        case .unsupported: break
-        case .known(let p): current.setLocal(p.values[index], now: now)
-        case .unknown: counter.setLocal(index, now: now)
-        }
-    }
-
-    /// The effort key was sent to Cursor: advance the same way Cursor does.
-    public mutating func advance(now: Int64) {
-        switch support {
-        case .unsupported:
-            break
-        case .known(let p):
-            current.setLocal(p.next(after: current.value), now: now)
-        case .unknown:
-            let next = ((counter.value ?? -1) + 1) % Self.fallbackLevels
-            counter.setLocal(next, now: now)
-        }
-    }
-}
-
-
-/// Lets at most one effort level through per conscious knob step, so a fast spin does not skip levels.
-public struct EffortKnobLimiter: Sendable {
-    public let stepCooldownMs: Int64
-    private var lastAcceptedAt: Int64?
-
-    public init(stepCooldownMs: Int64 = 140) { self.stepCooldownMs = stepCooldownMs }
-
-    public mutating func accept(now: Int64) -> Bool {
-        if let last = lastAcceptedAt, now - last < stepCooldownMs { return false }
-        lastAcceptedAt = now
-        return true
+    public mutating func forgetLevel() {
+        controller.reset(levels: levelCount ?? 0)
+        if support == .unknown { controller.assumeUnset() }
     }
 }

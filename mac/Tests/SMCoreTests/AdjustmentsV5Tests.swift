@@ -21,14 +21,6 @@ final class AdjustmentsV5Tests: XCTestCase {
         for id in CursorMode.cycleOrder { XCTAssertFalse(CursorMode.named(id).commands.isEmpty) }
     }
 
-    func testLimiterLetsOneLevelPerStepThrough() {
-        var limiter = EffortKnobLimiter(stepCooldownMs: 140)
-        XCTAssertTrue(limiter.accept(now: 0))
-        XCTAssertFalse(limiter.accept(now: 50))
-        XCTAssertFalse(limiter.accept(now: 139))
-        XCTAssertTrue(limiter.accept(now: 140))
-    }
-
     func testNewDefaults() {
         let keys = Profile.cursorDefault(name: "p").keys
         XCTAssertEqual(keys[6].action, .modeNext)

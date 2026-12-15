@@ -159,131 +159,68 @@ final class OptimisticValueTests: XCTestCase {
 final class EffortTrackerTests: XCTestCase {
     private let param = EffortParameter(id: "effort", values: ["low", "medium", "high", "xhigh", "max"])
 
-    func testKnownParameterReadsFromTheDatabaseAndColours() {
+    private func known(at index: Int) -> EffortTracker {
+        var t = EffortTracker()
+        t.setSupport(.known(param))
+        _ = t.controller.observe(index, now: 1000)
+        return t
+    }
+
+    func testKnownParameterShowsTheLevelAndColours() {
         var t = EffortTracker()
         t.setSupport(.known(param))
         XCTAssertNil(t.rgb)
-        t.observe(parameterValue: "medium", now: 0)
+        _ = t.controller.observe(1, now: 1000)
         XCTAssertEqual(t.levelIndex, 1)
         XCTAssertEqual(t.levelCount, 5)
+        XCTAssertEqual(t.currentValue, "medium")
         XCTAssertEqual(t.rgb, EffortRamp.stops[1])
         XCTAssertEqual(t.summary, "Médio (2/5)")
     }
 
-    func testAdvanceFollowsCursorAndSurvivesALaggingDatabase() {
-        var t = EffortTracker()
-        t.setSupport(.known(param))
-        t.observe(parameterValue: "high", now: 0)
-        t.advance(now: 100)
-        XCTAssertEqual(t.currentValue, "xhigh")
-        t.observe(parameterValue: "high", now: 500)    // database not written yet
-        XCTAssertEqual(t.currentValue, "xhigh")
-        t.observe(parameterValue: "xhigh", now: 900)
-        XCTAssertEqual(t.currentValue, "xhigh")
+    func testTheKnobTargetIsWhatIsShownWhileTurning() {
+        var t = known(at: 1)
+        XCTAssertEqual(t.controller.detent(1, now: 2000), .moved(2))
+        XCTAssertEqual(t.currentValue, "high")
+        XCTAssertEqual(t.summary, "Alto (3/5)")
     }
 
-    func testAdvanceFromUnknownGoesToTheFirstValueAndWraps() {
-        var t = EffortTracker()
-        t.setSupport(.known(param))
-        t.advance(now: 0)
-        XCTAssertEqual(t.currentValue, "low")
-        for i in 1...5 { t.advance(now: Int64(i) * 200) }
-        XCTAssertEqual(t.currentValue, "low")
-    }
-
-    func testUnsupportedModelShowsNothingAndIgnoresPresses() {
+    func testUnsupportedModelShowsNothing() {
         var t = EffortTracker()
         t.setSupport(.unsupported)
-        t.advance(now: 0)
         XCTAssertNil(t.rgb)
         XCTAssertNil(t.levelCount)
         XCTAssertNil(t.summary)
+        XCTAssertEqual(t.controller.detent(1, now: 0), .unsupported)
     }
 
-    func testFallbackCounterWrapsAtFourLevels() {
+    func testFallbackCounterStartsUnsetAndHasFourLevels() {
         var t = EffortTracker()
         XCTAssertEqual(t.support, .unknown)
         XCTAssertNil(t.levelIndex)
-        var seen: [Int] = []
-        for i in 0..<5 { t.advance(now: Int64(i) * 200); seen.append(t.levelIndex ?? -1) }
-        XCTAssertEqual(seen, [0, 1, 2, 3, 0])
         XCTAssertEqual(t.levelCount, 4)
+        XCTAssertEqual(t.controller.detent(1, now: 0), .moved(0))
         XCTAssertEqual(t.rgb, EffortRamp.color(index: 0, count: 4))
+        XCTAssertEqual(t.summary, "Nível 1/4")
     }
 
     func testSwitchingToAnotherParameterDropsTheLevel() {
-        var t = EffortTracker()
-        t.setSupport(.known(param))
-        t.observe(parameterValue: "max", now: 0)
+        var t = known(at: 4)
         t.setSupport(.known(EffortParameter(id: "reasoning", values: ["low", "high"])))
         XCTAssertNil(t.levelIndex)
+        XCTAssertEqual(t.controller.levels, 2)
     }
 
     func testReSyncingTheSameParameterKeepsTheLevel() {
-        var t = EffortTracker()
-        t.setSupport(.known(param))
-        t.observe(parameterValue: "max", now: 0)
+        var t = known(at: 4)
         t.setSupport(.known(param))
         XCTAssertEqual(t.levelIndex, 4)
     }
 
-    func testDatabaseResyncsTheFallbackCounterOnceTheParameterIsKnown() {
-        var t = EffortTracker()
-        t.advance(now: 0)
-        t.setSupport(.known(param))
-        t.observe(parameterValue: "high", now: 100)
-        XCTAssertEqual(t.levelIndex, 2)
-    }
-}
-
-final class EffortStepTests: XCTestCase {
-    private func tracker(at value: String?, values: [String] = ["low", "medium", "high", "xhigh"]) -> EffortTracker {
-        var t = EffortTracker()
-        t.setSupport(.known(EffortParameter(id: "e", values: values)))
-        t.observe(parameterValue: value, now: 0)
-        return t
-    }
-
-    func testClockwiseAdvancesOneLevelWithOnePress() {
-        var t = tracker(at: "medium")
-        XCTAssertEqual(t.step(delta: 1, now: 10), 1)
-        XCTAssertEqual(t.currentValue, "high")
-    }
-
-    func testClockwiseStopsAtTheLastLevel() {
-        var t = tracker(at: "xhigh")
-        XCTAssertEqual(t.step(delta: 1, now: 10), 0)
-        XCTAssertEqual(t.currentValue, "xhigh")
-    }
-
-    func testCounterClockwiseGoesBackOneLevelWithNMinusOnePresses() {
-        var t = tracker(at: "high")
-        XCTAssertEqual(t.step(delta: -1, now: 10), 3)
-        XCTAssertEqual(t.currentValue, "medium")
-    }
-
-    func testCounterClockwiseStopsAtTheFirstLevel() {
-        var t = tracker(at: "low")
-        XCTAssertEqual(t.step(delta: -1, now: 10), 0)
-        XCTAssertEqual(t.currentValue, "low")
-    }
-
-    func testUnknownLevelAdvancesOnceInEitherDirection() {
-        var t = tracker(at: nil)
-        XCTAssertEqual(t.step(delta: -1, now: 10), 1)
-        XCTAssertEqual(t.currentValue, "low")
-    }
-
-    func testThreeLevelModelNeedsTwoPressesToGoDown() {
-        var t = tracker(at: "high", values: ["low", "medium", "high"])
-        XCTAssertEqual(t.step(delta: -1, now: 10), 2)
-        XCTAssertEqual(t.currentValue, "medium")
-    }
-
-    func testUnsupportedModelNeverPresses() {
-        var t = EffortTracker()
-        t.setSupport(.unsupported)
-        XCTAssertEqual(t.step(delta: 1, now: 0), 0)
-        XCTAssertEqual(t.step(delta: -1, now: 0), 0)
+    func testForgetLevelKeepsTheLevelCount() {
+        var t = known(at: 2)
+        t.forgetLevel()
+        XCTAssertNil(t.levelIndex)
+        XCTAssertEqual(t.controller.levels, 5)
     }
 }

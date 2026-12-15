@@ -14,6 +14,7 @@ final class BridgeServer {
         var source: DispatchSourceRead?
         var buffer = Data()
         var isExtension = false
+        var capabilities: Set<String> = []
         init(fd: Int32) { self.fd = fd }
     }
     private var clients: [Int32: Client] = [:]
@@ -21,6 +22,9 @@ final class BridgeServer {
     private var pending: [Int: ([String: Any]) -> Void] = [:]
 
     var extensionConnected: Bool { clients.values.contains { $0.isExtension } }
+
+    /// The connected extension can run `cycleN` (extension 0.2.0 or newer; older ones ignore it).
+    var supportsCycleN: Bool { clients.values.contains { $0.isExtension && $0.capabilities.contains("cycleN") } }
 
     func start(path: String) throws {
         try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
@@ -89,7 +93,11 @@ final class BridgeServer {
         switch obj["type"] as? String {
         case "hook": onHook?(obj)
         case "hello":
-            if obj["client"] as? String == "cursor-extension" { c.isExtension = true; onExtension?(true) }
+            if obj["client"] as? String == "cursor-extension" {
+                c.isExtension = true
+                c.capabilities = Set(obj["capabilities"] as? [String] ?? [])
+                onExtension?(true)
+            }
         case "result":
             if let id = obj["id"] as? Int, let cb = pending.removeValue(forKey: id) { cb(obj) }
         default: break
@@ -113,6 +121,15 @@ final class BridgeServer {
         request(["type": "execFirst", "commands": commands, "args": args]) { reply in
             completion?(reply["ok"] as? Bool ?? false, reply["error"] as? String)
         } fail: { completion?(false, "extensão ponte não conectada") }
+    }
+
+    /// Runs the first available command `count` times back to back inside Cursor (no focus needed).
+    /// `completion` gets how many runs finished (a partial count is possible) and the error, if any.
+    /// "timeout" means the answer never came: the commands may or may not have run.
+    func cycle(commands: [String], count: Int, completion: @escaping (Int, String?) -> Void) {
+        request(["type": "cycleN", "commands": commands, "count": count]) { reply in
+            completion(reply["done"] as? Int ?? 0, reply["error"] as? String)
+        } fail: { completion(0, "extensão ponte não conectada") }
     }
 
     func closeActiveEditor(completion: @escaping (Bool) -> Void) {

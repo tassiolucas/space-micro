@@ -46,12 +46,14 @@ final class AppModel: ObservableObject {
     private var joystick = JoystickRepeater()
     private var joystickCommand = ProfileCommand.none
     private var modeRefreshToken = 0
-    private enum PacedKey { case mode, effort }
+    private enum PacedKey { case mode }
     private var pacedKeys = PacedQueue<PacedKey>(minGapMs: 100)
-    private var effortKeys = PacedQueue<PacedKey>(minGapMs: 55)
-    private var pendingEffortPresses = 0
-    private var effortFlushAt: Int64 = 0
-    private static let effortFlushMs: Int64 = 150
+    /// Keystroke fallback for effort (no bridge extension, or one without `cycleN`).
+    private enum EffortKeystroke { case cycle }
+    private var effortKeys = PacedQueue<EffortKeystroke>(minGapMs: 55)
+    private var keystrokeBurst: (planned: Int, sent: Int)?
+    private static let effortCommands = ["glass.cycleModelParameter", "composer.cycleModelParameter"]
+    private static let effortReadEveryMs: Int64 = 250
     private var modeGuard = OptimisticValue<String>()
     private var effort = EffortTracker()
     private var bindingSlot: Int?
@@ -361,11 +363,7 @@ final class AppModel: ObservableObject {
             sendPaced(key, now: t)
             if pacedKeys.isEmpty { scheduleQuickSync() }
         }
-        if pendingEffortPresses > 0, t >= effortFlushAt { flushEffort(now: t) }
-        if let key = effortKeys.pop(now: t) {
-            sendPaced(key, now: t)
-            if effortKeys.isEmpty { scheduleQuickSync() }
-        }
+        effortTick(now: t)
         if t >= pickerSettleUntil, let action = pickerKeys.pop(now: t) { sendPicker(action, now: t) }
         confirmPickerIfIdle(now: t)
         if joystick.tick(now: t) != nil { runJoystick(joystickCommand) }
@@ -503,7 +501,11 @@ final class AppModel: ObservableObject {
         case .perform(let command):
             performCommand(command)
         case .effortStep(let delta):
-            withCursorDriver { [weak self] in self?.effortStep(delta) }
+            if drivesCursor, bridge.supportsCycleN {
+                effortStep(delta)   // goes through the bridge: no need to bring Cursor to the front
+            } else {
+                withCursorDriver { [weak self] in self?.effortStep(delta) }
+            }
         case .knobPress:
             guard canAct else { return }
             if picker.confirm(now: now(), force: true) { confirmPicker() } else { run(config.knobPress) }
@@ -712,46 +714,110 @@ final class AppModel: ObservableObject {
         switch key {
         case .mode:
             if drivesCursor { stepMode() } else { run(config.cycleMode) }
-        case .effort:
-            guard effort.support != .unsupported else {
-                note("Este modelo não tem esforço para trocar")
-                beep(400, 60)
-                return
-            }
-            if drivesCursor, bridge.extensionConnected {
-                bridge.executeFirst(commands: ["glass.cycleModelParameter", "composer.cycleModelParameter"]) { [weak self] ok, _ in
-                    guard let self, !ok else { return }
-                    self.run(self.config.cycleParameter)
-                }
-            } else {
-                run(config.cycleParameter)
-            }
         }
     }
 
-    /// Knob: clockwise raises the effort, counter-clockwise lowers it, stopping at both ends.
-    /// Cursor only cycles forward, so going down takes several presses (see `EffortTracker.step`).
-    /// Turns are summed (presses add up modulo the level count) and sent together once the knob rests.
+    /// Knob: each detent moves the effort *target* one level (clockwise raises, counter-clockwise
+    /// lowers, stopping at both ends). The ring and ⚡ show the target at once; `effortTick` sends
+    /// the presses once the knob rests and verifies the result (see `EffortController`).
     private func effortStep(_ delta: Int) {
         guard effort.support != .unsupported else {
             note("Este modelo não tem esforço para trocar")
             beep(400, 60)
             return
         }
+        let t = now()
+        lastInputAt = t
         let direction = delta > 0 ? 1 : -1
+        var moved = false
+        var needsReading = false
         for _ in 0..<abs(delta) {
-            let presses = effort.step(delta: direction, now: now())
-            if presses == 0 { beep(500, 40) }
-            pendingEffortPresses += presses
+            switch effort.controller.detent(direction, now: t) {
+            case .moved: moved = true
+            case .needsReading: needsReading = true
+            case .atEdge: beep(500, 40)
+            case .unsupported: break
+            }
         }
-        if let levels = effort.levelCount { pendingEffortPresses %= levels }
-        effortFlushAt = now() + Self.effortFlushMs
-        effortChanged(flash: true)
+        if needsReading { syncWithCursor(now: t, force: true) }
+        effortChanged(flash: moved)
     }
 
-    private func flushEffort(now t: Int64) {
-        for _ in 0..<pendingEffortPresses { effortKeys.push(.effort) }
-        pendingEffortPresses = 0
+    /// Plans and sends effort presses, and asks for a database reading when one is due.
+    private func effortTick(now t: Int64) {
+        switch effort.controller.tick(now: t) {
+        case .verificationTimedOut:
+            effortChanged(flash: false)
+        case .unknownGaveUp:
+            note("Não consegui ler o esforço do Cursor")
+            beep(400, 60)
+            effortChanged(flash: false)
+        case .none:
+            break
+        }
+        if effortKeys.pop(now: t) != nil, !sendEffortKeystroke() {
+            effortKeys.clear()
+            if (keystrokeBurst?.sent ?? 0) == 0 {
+                keystrokeBurst = nil
+                abandonEffort("Cursor fora de foco: esforço não enviado")
+            }
+        }
+        if let burst = keystrokeBurst, effortKeys.isEmpty {
+            keystrokeBurst = nil
+            effort.controller.delivered(succeeded: burst.sent, now: t)
+        }
+        let presses = effort.controller.plan(now: t)
+        if presses > 0 { sendEffort(presses) }
+        if effort.controller.wantsReading(now: t), t - lastLiveSyncAt >= Self.effortReadEveryMs {
+            syncWithCursor(now: t, force: true)
+        }
+    }
+
+    /// Sends `presses` forward cycles. Through the bridge they run back to back inside Cursor and
+    /// are acknowledged with the number that landed; the keystroke fallback is paced.
+    private func sendEffort(_ presses: Int) {
+        guard drivesCursor else { abandonEffort("Esforço só existe no Cursor"); return }
+        guard bridge.supportsCycleN else { startKeystrokeBurst(presses); return }
+        bridge.cycle(commands: Self.effortCommands, count: presses) { [weak self] done, error in
+            guard let self else { return }
+            // Not delivered at all (command missing, bridge gone): try the keys. A timeout is
+            // different: the cycles may have run, so let the database reading decide.
+            if done == 0, let error, error != "timeout" { self.startKeystrokeBurst(presses); return }
+            self.effort.controller.delivered(succeeded: done, now: self.now())
+            self.effortChanged(flash: false)
+        }
+    }
+
+    private func startKeystrokeBurst(_ presses: Int) {
+        guard canAct, canSendKeys else {
+            abandonEffort("Cursor fora de foco: esforço não enviado")
+            return
+        }
+        keystrokeBurst = (presses, 0)
+        for _ in 0..<presses { effortKeys.push(.cycle) }
+    }
+
+    /// Sends one cycle key. Returns false when it could not be sent (the rest of the burst is dropped).
+    private func sendEffortKeystroke() -> Bool {
+        guard canAct, canSendKeys else { return false }
+        keystrokeBurst?.sent += 1
+        if drivesCursor, bridge.extensionConnected {
+            bridge.executeFirst(commands: Self.effortCommands) { [weak self] ok, _ in
+                guard let self, !ok else { return }
+                self.run(self.config.cycleParameter)
+            }
+        } else {
+            run(config.cycleParameter)
+        }
+        return true
+    }
+
+    /// Presses that were not sent never move the tracker.
+    private func abandonEffort(_ message: String) {
+        effort.controller.abandon()
+        effortChanged(flash: false)
+        note(message)
+        beep(400, 60)
     }
 
     private func flashRing(rgb: UInt32, ms: Int) {
@@ -883,7 +949,7 @@ final class AppModel: ObservableObject {
     /// While Cursor is in front and the knob is idle, mirrors the model, mode and effort Cursor really has.
     private func syncWithCursor(now t: Int64, force: Bool = false) {
         lastLiveSyncAt = t
-        guard drivesCursor, ax.isFrontmost, force || t - lastInputAt >= Self.liveSyncQuietMs, let id = snapshot.selectedAgent else { return }
+        guard drivesCursor, force || t - lastInputAt >= Self.liveSyncQuietMs, let id = snapshot.selectedAgent else { return }
         let store = self.store
         storeQueue.async { [weak self] in
             let live = store.liveState(ofConversation: id)
@@ -891,7 +957,7 @@ final class AppModel: ObservableObject {
                 guard let self, force || self.now() - self.lastInputAt >= Self.liveSyncQuietMs else { return }
                 self.adopt(mode: live.mode, flash: false)
                 self.adopt(modelID: live.modelID)
-                self.adopt(parameters: live.parameters)
+                self.adopt(parameters: live.parameters, modelID: live.modelID)
             }
         }
     }
@@ -907,11 +973,30 @@ final class AppModel: ObservableObject {
         flashRing(rgb: config.models[i].rgb, ms: Self.effortRingMs)
     }
 
-    private func adopt(parameters: [String: String]) {
-        guard case .known(let parameter) = effort.support else { return }
-        let hadLevel = effort.levelIndex != nil
-        let changed = effort.observe(parameterValue: parameters[parameter.id], now: now())
-        effortChanged(flash: changed && hadLevel)
+    /// The level Cursor reports for the current conversation, as an index into the parameter's values:
+    /// nil = unreadable (or the reading is about another model), `EffortController.unset` = no stored value.
+    private func effortReading(parameters: [String: String], modelID: String?) -> Int? {
+        guard case .known(let parameter) = effort.support, let modelID,
+              modelCatalog.model(matching: modelID)?.effort?.id == parameter.id else { return nil }
+        guard let value = parameters[parameter.id] else { return EffortController.unset }
+        return parameter.index(of: value)
+    }
+
+    /// A database reading: the controller trusts it only when no press is in flight or settling.
+    private func adopt(parameters: [String: String], modelID: String?) {
+        guard case .known = effort.support else { return }
+        let before = effort.levelIndex
+        let reading = effortReading(parameters: parameters, modelID: modelID)
+        switch effort.controller.observe(reading, now: now()) {
+        case .ignored, .unchanged:
+            break
+        case .adopted:
+            effortChanged(flash: before != nil && effort.levelIndex != before)
+        case .gaveUp:
+            effortChanged(flash: true)   // verification landed on another level than the knob's
+        case .confirmed, .retry:
+            effortChanged(flash: false)
+        }
     }
 
     private func adopt(mode reading: CursorMode?, flash: Bool) {
@@ -931,8 +1016,8 @@ final class AppModel: ObservableObject {
     private func conversationChanged() {
         modeGuard.reset()
         effort.forgetLevel()
-        pendingEffortPresses = 0
         effortKeys.clear()
+        keystrokeBurst = nil
         currentMode = nil
         effortChanged(flash: false)
         lightsDirty = true
