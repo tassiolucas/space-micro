@@ -6,6 +6,8 @@ Firmware próprio + app de barra de menus do macOS + hooks e extensão ponte do 
 
 **O aparelho:** AI Micro (clone do Codex Micro, comprado no AliExpress), ESP32-S3 N16R8 (placa "Board3"): 13 teclas (6 de agente + 7 de comando), 1 knob com clique, 1 joystick de 4 direções digitais, 1 sensor de touch e LEDs endereçáveis (6 de agente, 7 de comando e um anel de 8 LEDs na base; ver [docs/HARDWARE.md](docs/HARDWARE.md)). Identidade USB/BLE própria `303A:8362` "Space Micro".
 
+> **Para agentes de IA:** leia [AGENTS.md](AGENTS.md) primeiro (contexto, decisões do dono, regras de segurança da flash, comandos e divergências em aberto). Vale para Cursor, Claude Code, Codex, Copilot, Gemini CLI, Zed etc.
+
 > Para um agente de IA instalando isto num Mac: vá direto para [Instalação no Mac](#instalação-no-mac-passo-a-passo-para-um-agente-de-ia). Cada passo tem o comando exato e uma linha "Como verificar".
 
 ## Sumário
