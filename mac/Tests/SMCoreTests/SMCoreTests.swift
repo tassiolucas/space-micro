@@ -71,19 +71,11 @@ final class InterpreterTests: XCTestCase {
     }
     func testCommandsKnobAndJoystick() {
         var it = InputInterpreter(invertEncoder: true)
-        XCTAssertEqual(it.handle(.key(index: 7, down: true), now: 0), [.command(1)])
-        XCTAssertEqual(it.handle(.encoder(clockwiseSteps: 1), now: 0), [.modelStep(-1)])
+        XCTAssertEqual(it.handle(.key(index: 7, down: true), now: 0), [.perform(.shortcut("cmd+return"))])
+        XCTAssertEqual(it.handle(.encoder(clockwiseSteps: 1), now: 0), [.effortStep(-1)])
         XCTAssertEqual(it.handle(.knob(down: true), now: 0), [.knobPress])
         XCTAssertEqual(it.handle(.joystick(.up, down: true), now: 0), [.joystick(.up)])
         XCTAssertEqual(it.handle(.joystick(.center, down: false), now: 0), [.joystickReleased])
-    }
-    func testModelSelectorDebounce() {
-        var m = ModelSelector(count: 3, delayMs: 400)
-        XCTAssertEqual(m.step(1, now: 0), 1)
-        XCTAssertEqual(m.step(5, now: 100), 2)  // para no fim
-        XCTAssertNil(m.due(now: 300))
-        XCTAssertEqual(m.due(now: 600), 2)
-        XCTAssertNil(m.due(now: 2000))
     }
     func testJoystickRepeat() {
         var r = JoystickRepeater(repeatMs: 100)

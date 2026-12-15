@@ -1,0 +1,15 @@
+// Atalhos que o app Space Micro envia ao Cursor (esforço, modo e painéis laterais).
+// Cole em: Cursor > Command Palette > "Preferences: Open Keyboard Shortcuts (JSON)".
+// Cada atalho tem duas versões: a janela de agentes ("Glass", isGlass) usa comandos "glass.*";
+// a janela clássica usa "composer.*" / "workbench.*". Os atalhos nativos (Cmd+Shift+/, Cmd+.)
+// não servem porque o macOS ou o Cursor os interceptam.
+[
+  { "key": "ctrl+alt+shift+e", "command": "glass.cycleModelParameter", "when": "isGlass" },
+  { "key": "ctrl+alt+shift+e", "command": "composer.cycleModelParameter", "when": "!isGlass" },
+  { "key": "ctrl+alt+shift+m", "command": "glass.cycleMode", "when": "isGlass" },
+  { "key": "ctrl+alt+shift+m", "command": "composer.openModeMenu", "when": "!isGlass" },
+  { "key": "ctrl+alt+shift+b", "command": "glass.toggleSidebar", "when": "isGlass" },
+  { "key": "ctrl+alt+shift+b", "command": "workbench.action.toggleSidebarVisibility", "when": "!isGlass" },
+  { "key": "ctrl+alt+shift+p", "command": "glass.togglePanel", "when": "isGlass" },
+  { "key": "ctrl+alt+shift+p", "command": "workbench.action.toggleAuxiliaryBar", "when": "!isGlass" }
+]

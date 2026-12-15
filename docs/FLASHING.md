@@ -42,7 +42,7 @@ O `flash.py` faz, nesta ordem:
 
 **Guarde esse backup**: ele tem a imagem original. A pasta `device-backups/` está no `.gitignore`.
 
-Ao reiniciar, o teclado aparece como **Space Micro**. Sem o app, ele já funciona como teclado plug and play (ex.: ✓ = Cmd+Enter, joystick = setas). Para conferir, abra o serial e envie `STATUS`: deve vir `"version":"0.1.0-space-micro"`. Ou rode `python ../tools/sm_cli.py monitor`.
+Ao reiniciar, o teclado aparece como **Space Micro**. Sem o app, ele já funciona como teclado plug and play (ex.: ✓ = Cmd+Enter, joystick = setas). Para conferir, abra o serial e envie `STATUS`: deve vir `"version":"0.2.0-space-micro"`. Ou rode `python ../tools/sm_cli.py monitor`.
 
 ## 4. Atualizar depois
 

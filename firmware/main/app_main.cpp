@@ -6,6 +6,7 @@
 //  * LINKED: the Mac app sends sm.hello every ~1 s. The keyboard sends raw events
 //    (sm.in) over the vendor channel, the app decides what to do in Cursor and drives the LEDs.
 //  * PLUG AND PLAY: without a heartbeat, keys become HID shortcuts (app/fallback_keymap.hpp).
+// Touch held 1.5 s (no other input) cycles the profile in both modes; 8 s erases the BLE bond.
 #include "board/board.hpp"
 #include "transport/transport.hpp"
 #include "protocol/protocol.hpp"
@@ -114,6 +115,10 @@ void apply(const sm::Actions& actions) {
             case Kind::Down: case Kind::Up: case Kind::Tap: break;
 #endif
             case Kind::SaveHostOs: sm::save_host_os(a.os); break;
+            case Kind::SaveProfile:
+                sm::save_profile(a.profile);
+                if (linked()) enqueue(active_link(), sm::SmProtocol::profile(a.profile));
+                break;
             case Kind::EraseBond:
                 if (ble_error == ESP_OK) { aim::ble_forget(); board.tone(1800, 120); }
                 break;
@@ -159,7 +164,7 @@ void input(aim::InputEvent e) {
     std::snprintf(log, sizeof(log), "INPUT {\"kind\":%d,\"index\":%d,\"pressed\":%s,\"linked\":%s}", int(e.kind), e.index,
                   e.pressed ? "true" : "false", linked() ? "true" : "false");
     aim::usb_line(log);
-    // The keymap also tracks touch for the BLE bond erase (touch >= 3 s with no other input),
+    // The keymap also tracks touch for the profile switch and the BLE bond erase (touch-only holds),
     // in both modes. While linked, it emits nothing else.
     sm::Input in{};
     if (to_keymap_input(e, in)) {
@@ -176,6 +181,7 @@ std::string status() {
     cJSON_AddStringToObject(j, "version", SM_VERSION);
     cJSON_AddStringToObject(j, "firmwareFamily", sm::firmware_family);
     cJSON_AddStringToObject(j, "hardwareRevision", "Board3");
+    cJSON_AddNumberToObject(j, "profile", keymap.profile());
     cJSON_AddStringToObject(j, "base_mac", base_mac);
     cJSON_AddBoolToObject(j, "app_linked", linked());
     cJSON_AddStringToObject(j, "active_transport", aim::usb_active() ? "usb" : "ble");
@@ -210,19 +216,22 @@ void handle_message(aim::Link link, const std::string& json, int64_t now) {
 
 void render(int64_t now) {
     if (!linked()) {
-        // Plug and play: ring off, command keys in dim white = "I am alive".
+        // Plug and play: everything off; the lightning key lights up below while reasoning mode is armed.
         aim::Lights idle{};
-        idle.commands = {0xFFFFFF, 0.04f, 0.5f, 1};
+        idle.commands = {0, 0, 0, 0};
         board.render(idle, now);
     } else {
         board.render(base_protocol.lights, now);
     }
     if (!linked()) {
-        if (keymap.reasoning_armed(now)) board.pixel(aim::command_pixels[0], 0xFFB000, 0.5f);  // ACT06
+        if (keymap.reasoning_armed(now)) board.pixel(aim::command_pixels[0], 0x0050FF, 0.5f);  // ACT06, blue
         if (keymap.os_flash_active(now))  // Windows = blue, Mac = white, on the base ring
             for (unsigned i = 0; i < 8; ++i)
                 board.pixel(i, keymap.host_os() == sm::HostOs::Windows ? 0x0078D4 : 0xFFFFFF, 0.3f);
     }
+    if (keymap.profile_blink_active(now))  // the ring blinks N times in the profile colour (linked or not)
+        for (unsigned i = 0; i < 8; ++i)
+            board.pixel(i, sm::profile_color(keymap.profile()), keymap.profile_blink_on(now) ? 0.3f : 0.0f);
     const auto& r = sm_protocol.ring;
     if (r.count && now < r.until_ms) {
         // The base (8 LEDs) becomes a meter for the model picked with the knob.
@@ -251,6 +260,11 @@ extern "C" void app_main() {
     sm_protocol.heartbeat = [] { linked_until = now_ms() + CONFIG_SM_HEARTBEAT_TIMEOUT_MS; };
     sm_protocol.beep = [](unsigned hz, unsigned ms) { return board.tone(hz, ms); };
     sm_protocol.ble_forget = [] { if (ble_error == ESP_OK) aim::ble_forget(); };
+    sm_protocol.set_profile = [](unsigned n) {
+        if (!keymap.set_profile(n)) return false;
+        sm::save_profile(uint8_t(n));
+        return true;
+    };
     sm_protocol.info = [] {
         sm::DeviceInfo d;
         d.firmware = SM_VERSION;
@@ -258,9 +272,11 @@ extern "C" void app_main() {
         const auto& s = board.snapshot();
         if (s.battery_valid) d.battery = s.battery_percent;
         d.charging = s.charging;
+        d.profile = keymap.profile();
         return d;
     };
     keymap.set_host_os(sm::load_host_os());
+    keymap.set_profile(sm::load_profile());
     ESP_ERROR_CHECK(xTaskCreate(transmit, "sm_tx", 6144, nullptr, 3, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 
     int64_t last_frame = 0, last_status = 0;
@@ -286,9 +302,9 @@ extern "C" void app_main() {
             aim::usb_line(is_linked ? "SM linked" : "SM unlinked (plug and play)");
         }
 
-        if (!is_linked) {
+        {
             sm::Actions actions;
-            keymap.tick(now, actions);
+            keymap.tick(now, actions);  // delayed taps (fallback only) and the touch-hold profile switch (both modes)
             apply(actions);
         }
 

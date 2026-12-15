@@ -42,7 +42,10 @@ public struct ModelPreset: Codable, Equatable, Sendable {
     public var label: String     // o que aparece no menu
     public var search: String    // o que digitar no seletor de modelos do Cursor
     public var rgb: UInt32       // cor do anel de LEDs
-    public init(label: String, search: String, rgb: UInt32) { self.label = label; self.search = search; self.rgb = rgb }
+    public var id: String?       // id interno no Cursor, usado para sincronizar com o modelo em uso
+    public init(label: String, search: String, rgb: UInt32, id: String? = nil) {
+        self.label = label; self.search = search; self.rgb = rgb; self.id = id
+    }
 }
 
 public enum JoystickMode: String, Codable, Sendable { case auto, arrows, scroll }
@@ -55,7 +58,7 @@ public struct CommandKey: Codable, Equatable, Sendable {
 
 public struct SMConfig: Codable, Equatable, Sendable {
     public var version = 1
-    /// ACT06...ACT12, em ordem: ⚡ ✓ ⊗ ↗ 🎤 ✎ ↵
+    /// Legado: o que cada tecla faz agora vem do perfil ativo (`Profile`). ACT06...ACT12: ⚡ ✓ ⊗ ↗ 🎤 ✎ ↵
     public var commandKeys: [CommandKey]
     public var models: [ModelPreset]
     /// Abre o seletor de modelos do Cursor; depois o app digita `search` e Enter.
@@ -67,10 +70,24 @@ public struct SMConfig: Codable, Equatable, Sendable {
     public var scrollLinesPerTick = 3
     public var scrollRepeatMs = 90
     public var knobPress: Action = .shortcut("return")
+    /// ⚡ + knob: cicla o parâmetro (esforço) do modelo.
+    public var cycleParameter: Action = .shortcut("ctrl+alt+shift+e")
+    /// Tecla de modo (↗ no perfil padrão): cicla os modos do agente, um passo por clique.
+    public var cycleMode: Action = .shortcut("ctrl+alt+shift+m")
+    /// Foca o campo do chat (mantido no config para compatibilidade).
+    public var focusChat: Action = .shortcut("cmd+l")
+    /// Joystick para a esquerda/direita (modo auto, sem touch): alterna a barra lateral e o painel direito.
+    public var joystickTogglesPanels = true
+    public var toggleLeftPanel: Action = .shortcut("ctrl+alt+shift+b")
+    public var toggleRightPanel: Action = .shortcut("ctrl+alt+shift+p")
     /// Bundle IDs aceitos como "Cursor".
     public var cursorBundleIDs = ["com.todesktop.230313mzl4w4u92"]
     /// Só reage quando o Cursor está em primeiro plano (exceto LEDs).
     public var onlyWhenCursorFrontmost = true
+    /// Usar o teclado com outro app na frente traz para a frente a IDE do perfil ativo.
+    public var activateIDEOnInput = true
+    public var statusColors = AgentStatusColors.default
+    public var ringColors = RingColors.default
 
     public init(commandKeys: [CommandKey], models: [ModelPreset], openModelPicker: Action) {
         self.commandKeys = commandKeys; self.models = models; self.openModelPicker = openModelPicker
@@ -78,15 +95,15 @@ public struct SMConfig: Codable, Equatable, Sendable {
 
     public static let `default` = SMConfig(
         commandKeys: [
-            CommandKey("⚡ Novo chat", .shortcut("cmd+t")),
+            CommandKey("⚡ Esforço (depois gire o knob)", .none),
             CommandKey("✓ Aceitar tudo", .shortcut("cmd+return")),
             CommandKey("⊗ Rejeitar tudo", .shortcut("cmd+delete")),
-            CommandKey("↗ Modo do agente", .shortcut("shift+tab")),
-            CommandKey("🎤 Voz", .none),
+            CommandKey("↗ Próximo modo do agente", .shortcut("ctrl+alt+shift+m")),
+            CommandKey("🎤 Voz", .shortcut("cmd+shift+space")),
             CommandKey("✎ Focar chat", .shortcut("cmd+l")),
-            CommandKey("↵ Enter", .shortcut("return")),
+            CommandKey("↵ Prosseguir (Cmd+Enter)", .shortcut("cmd+return")),
         ],
-        // Ajuste a lista aos modelos que aparecem no SEU Cursor (o texto é buscado no seletor).
+        // Fallback: o app usa os modelos habilitados no Cursor (CursorModelMenu) quando consegue lê-los.
         models: [
             ModelPreset(label: "Auto", search: "Auto", rgb: 0x22C55E),
             ModelPreset(label: "Rápido", search: "composer", rgb: 0x06B6D4),
@@ -94,7 +111,7 @@ public struct SMConfig: Codable, Equatable, Sendable {
             ModelPreset(label: "Sonnet Thinking", search: "sonnet thinking", rgb: 0x8B5CF6),
             ModelPreset(label: "Opus / Max", search: "opus", rgb: 0xEC4899),
         ],
-        openModelPicker: .shortcut("cmd+opt+/")
+        openModelPicker: .shortcut("cmd+/")
     )
 
     public static func load(from url: URL) -> SMConfig {
@@ -145,7 +162,9 @@ public struct Shortcut: Equatable, Sendable {
 extension SMConfig {
     private enum CodingKeys: String, CodingKey {
         case version, commandKeys, models, openModelPicker, modelApplyDelayMs, invertEncoder, longPressMs
-        case joystickMode, scrollLinesPerTick, scrollRepeatMs, knobPress, cursorBundleIDs, onlyWhenCursorFrontmost
+        case joystickMode, scrollLinesPerTick, scrollRepeatMs, knobPress, cursorBundleIDs, onlyWhenCursorFrontmost, activateIDEOnInput
+        case cycleParameter, cycleMode, focusChat, statusColors, ringColors
+        case joystickTogglesPanels, toggleLeftPanel, toggleRightPanel
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -161,7 +180,16 @@ extension SMConfig {
         scrollLinesPerTick = try c.decodeIfPresent(Int.self, forKey: .scrollLinesPerTick) ?? d.scrollLinesPerTick
         scrollRepeatMs = try c.decodeIfPresent(Int.self, forKey: .scrollRepeatMs) ?? d.scrollRepeatMs
         knobPress = try c.decodeIfPresent(Action.self, forKey: .knobPress) ?? d.knobPress
+        cycleParameter = try c.decodeIfPresent(Action.self, forKey: .cycleParameter) ?? d.cycleParameter
+        cycleMode = try c.decodeIfPresent(Action.self, forKey: .cycleMode) ?? d.cycleMode
+        focusChat = try c.decodeIfPresent(Action.self, forKey: .focusChat) ?? d.focusChat
+        joystickTogglesPanels = try c.decodeIfPresent(Bool.self, forKey: .joystickTogglesPanels) ?? d.joystickTogglesPanels
+        toggleLeftPanel = try c.decodeIfPresent(Action.self, forKey: .toggleLeftPanel) ?? d.toggleLeftPanel
+        toggleRightPanel = try c.decodeIfPresent(Action.self, forKey: .toggleRightPanel) ?? d.toggleRightPanel
         cursorBundleIDs = try c.decodeIfPresent([String].self, forKey: .cursorBundleIDs) ?? d.cursorBundleIDs
         onlyWhenCursorFrontmost = try c.decodeIfPresent(Bool.self, forKey: .onlyWhenCursorFrontmost) ?? d.onlyWhenCursorFrontmost
+        activateIDEOnInput = try c.decodeIfPresent(Bool.self, forKey: .activateIDEOnInput) ?? d.activateIDEOnInput
+        statusColors = try c.decodeIfPresent(AgentStatusColors.self, forKey: .statusColors) ?? d.statusColors
+        ringColors = try c.decodeIfPresent(RingColors.self, forKey: .ringColors) ?? d.ringColors
     }
 }

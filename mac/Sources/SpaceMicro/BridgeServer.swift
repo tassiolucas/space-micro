@@ -109,6 +109,18 @@ final class BridgeServer {
         } fail: { completion?(false, "extensão ponte não conectada") }
     }
 
+    func executeFirst(commands: [String], args: [Any] = [], completion: ((Bool, String?) -> Void)? = nil) {
+        request(["type": "execFirst", "commands": commands, "args": args]) { reply in
+            completion?(reply["ok"] as? Bool ?? false, reply["error"] as? String)
+        } fail: { completion?(false, "extensão ponte não conectada") }
+    }
+
+    func closeActiveEditor(completion: @escaping (Bool) -> Void) {
+        request(["type": "closeActiveEditor"]) { reply in
+            completion(reply["closed"] as? Bool ?? false)
+        } fail: { completion(false) }
+    }
+
     /// Lista comandos registrados no Cursor que contêm `filter` (para descobrir IDs).
     func listCommands(filter: String, completion: @escaping ([String]) -> Void) {
         request(["type": "listCommands", "filter": filter]) { reply in

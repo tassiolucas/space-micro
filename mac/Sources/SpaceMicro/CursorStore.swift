@@ -6,10 +6,13 @@ import SMCore
 struct CursorSnapshot {
     var headers: [ConversationHeader]
     var selectedAgent: String?
+    var pendingQuestionIDs: Set<String> = []
+    var planReadyIDs: Set<String> = []
+    var completedIDs: Set<String> = []
     /// Set when the database could not be read this time (callers keep the last good snapshot).
     var error: String?
 
-    static let empty = CursorSnapshot(headers: [], selectedAgent: nil, error: nil)
+    static let empty = CursorSnapshot(headers: [], selectedAgent: nil, pendingQuestionIDs: [], planReadyIDs: [], completedIDs: [], error: nil)
 }
 
 /// Read-only access to Cursor's global state database (state.vscdb, SQLite in WAL mode).
@@ -18,6 +21,7 @@ struct CursorSnapshot {
 /// Blocking: call from a background queue.
 final class CursorStore {
     static let selectedAgentKey = "cursor/glass.selectedAgent"
+    static let appUserKey = "src.vs.platform.reactivestorage.browser.reactiveStorageServiceImpl.persistentStorage.applicationUser"
     /// Cap on `composerData:<id>` lookups (big rows) per snapshot.
     static let maxTitleFallbacks = 8
 
@@ -33,7 +37,7 @@ final class CursorStore {
     private enum StoreError: Error { case message(String) }
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)  // SQLITE_TRANSIENT
 
-    func snapshot() -> CursorSnapshot {
+    func snapshot(boundIDs: [String] = []) -> CursorSnapshot {
         do {
             let db = try openReadOnly()
             defer { sqlite3_close(db) }
@@ -48,12 +52,52 @@ final class CursorStore {
                 }
             }
             let selected = SelectedAgentValue.normalize(try? readValue(db, table: "ItemTable", key: Self.selectedAgentKey))
-            return CursorSnapshot(headers: headers, selectedAgent: selected, error: nil)
+            let pending = Set(boundIDs.filter { hasPendingQuestion(db, conversationID: $0) })
+            let completed = Set(boundIDs.filter { isCompleted(db, conversationID: $0) })
+            let planReady = Set(boundIDs.filter { hasReadyPlan(db, conversationID: $0) })
+            return CursorSnapshot(headers: headers, selectedAgent: selected, pendingQuestionIDs: pending, planReadyIDs: planReady, completedIDs: completed, error: nil)
         } catch StoreError.message(let m) {
-            return CursorSnapshot(headers: [], selectedAgent: nil, error: m)
+            return CursorSnapshot(headers: [], selectedAgent: nil, pendingQuestionIDs: [], planReadyIDs: [], completedIDs: [], error: m)
         } catch {
-            return CursorSnapshot(headers: [], selectedAgent: nil, error: error.localizedDescription)
+            return CursorSnapshot(headers: [], selectedAgent: nil, pendingQuestionIDs: [], planReadyIDs: [], completedIDs: [], error: error.localizedDescription)
         }
+    }
+
+    /// Models enabled in Cursor's Models page. Nil when the database or the key is unavailable.
+    func modelSettings() -> CursorModelSettings? {
+        guard let db = try? openReadOnly() else { return nil }
+        defer { sqlite3_close(db) }
+        guard let raw = try? readValue(db, table: "ItemTable", key: Self.appUserKey),
+              let data = raw.data(using: .utf8) else { return nil }
+        return CursorModelSettings.parse(data)
+    }
+
+    /// Current agent mode id (`agent`, `plan`, `chat`, `debug`, `multitask`…) of one conversation.
+    func mode(ofConversation id: String) -> CursorMode? {
+        guard let db = try? openReadOnly() else { return nil }
+        defer { sqlite3_close(db) }
+        let sql = "SELECT json_extract(CAST(value AS TEXT), '$.unifiedMode') FROM cursorDiskKV WHERE key = ?"
+        guard let rows = try? query(db, sql, ["composerData:\(id)"], map: { text($0, 0) }),
+              let modeID = rows.first ?? nil, !modeID.isEmpty else { return nil }
+        return CursorMode.named(modeID)
+    }
+
+    /// Mode, model and the model's parameter values (effort…) Cursor is using for one conversation.
+    /// Parameters live at `modelConfig.selectedModels[0].parameters` as [{id, value}].
+    func liveState(ofConversation id: String) -> (mode: CursorMode?, modelID: String?, parameters: [String: String]) {
+        guard let db = try? openReadOnly() else { return (nil, nil, [:]) }
+        defer { sqlite3_close(db) }
+        let sql = """
+            SELECT json_extract(CAST(value AS TEXT), '$.unifiedMode'),
+                   COALESCE(json_extract(CAST(value AS TEXT), '$.modelConfig.selectedModels[0].modelId'),
+                            json_extract(CAST(value AS TEXT), '$.modelConfig.modelName')),
+                   json_extract(CAST(value AS TEXT), '$.modelConfig.selectedModels[0].parameters')
+            FROM cursorDiskKV WHERE key = ?
+            """
+        let rows = try? query(db, sql, ["composerData:\(id)"], map: { (text($0, 0), text($0, 1), text($0, 2)) })
+        guard let row = rows?.first else { return (nil, nil, [:]) }
+        let mode = row.0.flatMap { $0.isEmpty ? nil : CursorMode.named($0) }
+        return (mode, row.1, ModelParameterValues.parse(row.2))
     }
 
     // MARK: - Connection
@@ -125,6 +169,42 @@ final class CursorStore {
         let sql = "SELECT json_extract(CAST(value AS TEXT), '$.name') FROM cursorDiskKV WHERE key = ?"
         let rows = try? query(db, sql, ["composerData:\(id)"]) { text($0, 0) }
         return (rows?.first ?? nil)
+    }
+
+    private func hasPendingQuestion(_ db: OpaquePointer, conversationID id: String) -> Bool {
+        let sql = """
+            SELECT 1 FROM cursorDiskKV
+            WHERE key >= ? AND key < ?
+              AND CAST(value AS TEXT) LIKE '%"ask_question"%'
+              AND json_extract(CAST(value AS TEXT), '$.toolFormerData.name') = 'ask_question'
+              AND json_extract(CAST(value AS TEXT), '$.toolFormerData.additionalData.status') = 'pending'
+            LIMIT 1
+            """
+        let rows = try? query(db, sql, ["bubbleId:\(id):", "bubbleId:\(id);"]) { _ in true }
+        return !(rows?.isEmpty ?? true)
+    }
+
+    private func isCompleted(_ db: OpaquePointer, conversationID id: String) -> Bool {
+        let sql = "SELECT json_extract(CAST(value AS TEXT), '$.status') FROM cursorDiskKV WHERE key = ?"
+        let rows = try? query(db, sql, ["composerData:\(id)"]) { text($0, 0) }
+        return (rows?.first ?? nil) == "completed"
+    }
+
+    /// A finished plan waits for Build: the conversation is still in plan mode and holds a completed `create_plan`.
+    private func hasReadyPlan(_ db: OpaquePointer, conversationID id: String) -> Bool {
+        let modeSQL = "SELECT json_extract(CAST(value AS TEXT), '$.unifiedMode') FROM cursorDiskKV WHERE key = ?"
+        let modes = try? query(db, modeSQL, ["composerData:\(id)"]) { text($0, 0) }
+        guard (modes?.first ?? nil) == "plan" else { return false }
+        let sql = """
+            SELECT 1 FROM cursorDiskKV
+            WHERE key >= ? AND key < ?
+              AND CAST(value AS TEXT) LIKE '%"create_plan"%'
+              AND json_extract(CAST(value AS TEXT), '$.toolFormerData.name') = 'create_plan'
+              AND json_extract(CAST(value AS TEXT), '$.toolFormerData.status') = 'completed'
+            LIMIT 1
+            """
+        let rows = try? query(db, sql, ["bubbleId:\(id):", "bubbleId:\(id);"]) { _ in true }
+        return !(rows?.isEmpty ?? true)
     }
 
     // MARK: - Column helpers

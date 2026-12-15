@@ -4,8 +4,8 @@ import Foundation
 public enum Intent: Equatable, Sendable {
     case focusSlot(Int)          // toque curto numa tecla de agente
     case bindSlot(Int)           // toque longo numa tecla de agente
-    case command(Int)            // 0...6 = ACT06...ACT12
-    case modelStep(Int)          // +1 / -1 por clique do knob
+    case perform(ProfileCommand) // ação de uma tecla, já resolvida pelo perfil ativo
+    case effortStep(Int)         // clique do knob: >0 horário (mais esforço), <0 anti-horário (menos)
     case knobPress
     case joystick(JoyDirection)  // direção apertada (sem repetição; ver JoystickRepeater)
     case joystickReleased
@@ -16,6 +16,9 @@ public enum Intent: Equatable, Sendable {
 public struct InputInterpreter {
     public var longPressMs: Int
     public var invertEncoder: Bool
+    public private(set) var touchHeld = false
+    /// Perfil ativo: decide o que cada tecla e o clique do knob fazem.
+    public var profile = Profile.cursorDefault(name: "Perfil 1")
     private var pressedAt: [Int: Int64] = [:]
     private var armed: Set<Int> = []
 
@@ -25,22 +28,48 @@ public struct InputInterpreter {
 
     public mutating func handle(_ input: DeviceInput, now: Int64) -> [Intent] {
         switch input {
-        case .key(let i, let down) where i < 6:
+        case .key(let i, let down):
+            return keyIntents(i, down: down, now: now)
+        case .encoder(let steps):
+            let signed = invertEncoder ? -steps : steps
+            return signed == 0 ? [] : [.effortStep(signed)]
+        case .knob(let down):
+            return down ? knobIntents() : []
+        case .joystick(let dir, let down):
+            return (down && dir != .center) ? [.joystick(dir)] : [.joystickReleased]
+        case .touch(let down):
+            touchHeld = down   // só força setas no joystick
+            return []
+        case .power:
+            return []
+        }
+    }
+
+    private mutating func keyIntents(_ i: Int, down: Bool, now: Int64) -> [Intent] {
+        guard let assignment = profile.assignment(forKey: i) else { return [] }
+        if i < 6, assignment.action == .agentSlotFocus {
             if down { pressedAt[i] = now; armed.remove(i); return [] }
             guard let start = pressedAt.removeValue(forKey: i) else { return [] }
             let wasArmed = armed.remove(i) != nil
-            return [wasArmed || now - start >= Int64(longPressMs) ? .bindSlot(i) : .focusSlot(i)]
-        case .key(let i, let down):
-            return down ? [.command(i - 6)] : []
-        case .encoder(let steps):
-            let s = invertEncoder ? -steps : steps
-            return s == 0 ? [] : [.modelStep(s)]
-        case .knob(let down):
-            return down ? [.knobPress] : []
-        case .joystick(let dir, let down):
-            return (down && dir != .center) ? [.joystick(dir)] : [.joystickReleased]
-        case .touch, .power:
-            return []
+            let slot = assignment.slot ?? i
+            return [wasArmed || now - start >= Int64(longPressMs) ? .bindSlot(slot) : .focusSlot(slot)]
+        }
+        guard down else { return [] }
+        switch Profile.command(for: assignment, keyIndex: i) {
+        case .effort:
+            return [.effortStep(1)]
+        case .focusSlot(let slot): return [.focusSlot(slot)]
+        case .none: return []
+        case let command: return [.perform(command)]
+        }
+    }
+
+    private func knobIntents() -> [Intent] {
+        // O Enter padrão usa config.knobPress (personalizável); outras ações passam pelo perfil.
+        if profile.knobPress.action == .enter { return [.knobPress] }
+        switch profile.knobCommand {
+        case .none, .effort, .focusSlot: return []
+        case let command: return [.perform(command)]
         }
     }
 
@@ -52,36 +81,6 @@ public struct InputInterpreter {
             out.append(.longPressArmed(i))
         }
         return out.sorted { if case .longPressArmed(let a) = $0, case .longPressArmed(let b) = $1 { return a < b }; return false }
-    }
-}
-
-/// Knob: troca o modelo "no visor" na hora e só aplica no Cursor depois de parar de girar.
-public struct ModelSelector {
-    public private(set) var index: Int
-    public private(set) var appliedIndex: Int?
-    private var pendingSince: Int64?
-    public var count: Int
-    public var delayMs: Int
-
-    public init(count: Int, index: Int = 0, delayMs: Int = 450) {
-        self.count = max(1, count); self.index = min(max(0, index), max(0, count - 1)); self.delayMs = delayMs
-    }
-    /// Retorna o novo índice (sem dar a volta: para nos extremos).
-    public mutating func step(_ delta: Int, now: Int64) -> Int {
-        index = min(max(0, index + delta), count - 1)
-        pendingSince = now
-        return index
-    }
-    /// Índice a aplicar agora, se o usuário parou de girar há `delayMs`.
-    public mutating func due(now: Int64) -> Int? {
-        guard let since = pendingSince, now - since >= Int64(delayMs) else { return nil }
-        pendingSince = nil
-        guard index != appliedIndex else { return nil }
-        appliedIndex = index
-        return index
-    }
-    public mutating func reset(count: Int) {
-        self.count = max(1, count); index = min(index, self.count - 1); appliedIndex = nil; pendingSince = nil
     }
 }
 

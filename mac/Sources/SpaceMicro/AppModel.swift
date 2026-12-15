@@ -15,10 +15,22 @@ final class AppModel: ObservableObject {
     @Published private(set) var hooksInstalled = HookInstaller.isInstalled
     @Published private(set) var slots = SlotManager()
     @Published private(set) var modelIndex = 0
+    @Published private(set) var currentMode: CursorMode?
+    @Published private(set) var currentModelID: String?
+    @Published private(set) var effortSummary: String?
+    @Published private(set) var activeProfile = 1
+    @Published private(set) var profiles = ProfileSet.default
     @Published private(set) var lastMessage = ""
     @Published private(set) var accessibilityOK = AXIsProcessTrusted()
     @Published private(set) var inputMonitoringOK = true
     @Published var config = SMConfig.load(from: Paths.config)
+    @Published private(set) var lastExternalApp: ExternalApp?
+    @Published private(set) var lastHookNote = "—"
+
+    struct ExternalApp: Equatable {
+        let bundleID: String
+        let name: String
+    }
 
     let keyboard = HIDKeyboard()
     let bridge = BridgeServer()
@@ -27,10 +39,30 @@ final class AppModel: ObservableObject {
     lazy var ax = CursorAX(bundleIDs: config.cursorBundleIDs)
 
     private var interpreter = InputInterpreter()
-    private var selector = ModelSelector(count: 1)
+    private var picker = LiveModelPicker()
+    private var pickerKeys = PacedQueue<PickerAction>(minGapMs: 90, capacity: 40)
+    private var pickerSettleUntil: Int64 = 0
+    private var lastPickerConfirmAt: Int64 = 0
     private var joystick = JoystickRepeater()
-    private var joystickScrolls = false
-    private var touchHeld = false
+    private var joystickCommand = ProfileCommand.none
+    private var modeRefreshToken = 0
+    private enum PacedKey { case mode, effort }
+    private var pacedKeys = PacedQueue<PacedKey>(minGapMs: 100)
+    private var effortKeys = PacedQueue<PacedKey>(minGapMs: 55)
+    private var pendingEffortPresses = 0
+    private var effortFlushAt: Int64 = 0
+    private static let effortFlushMs: Int64 = 150
+    private var modeGuard = OptimisticValue<String>()
+    private var effort = EffortTracker()
+    private var bindingSlot: Int?
+    private var ringFlash: (rgb: UInt32, until: Int64)?
+    private var modelCatalog = CursorModelSettings(enabled: [], catalog: [])
+    private var lastInputAt: Int64 = 0
+    private var lastLiveSyncAt: Int64 = 0
+    private static let liveSyncEveryMs: Int64 = 500
+    private static let liveSyncQuietMs: Int64 = 800
+    private var lastMissingAccessNoteAt: Int64 = 0
+    private static let missingAccessNoteEveryMs: Int64 = 3000
     private var helloID = 1
     private var lastHello: Int64 = 0
     private var lastAXPoll: Int64 = 0
@@ -42,12 +74,19 @@ final class AppModel: ObservableObject {
     private var snapshot = CursorSnapshot.empty
     private var lastHook: (id: String, at: Int64)?
     private static let hookWindowMs: Int64 = 10_000
+    private static let pickerOpenSettleMs: Int64 = 220
+    private static let afterChangeSyncMs = 250
+    private static let effortRingMs = 2000
+    private static let pickerFlashWindowMs: Int64 = 3000
+    private static let snapshotEveryMs: Int64 = 750
     private var timer: Timer?
 
     private func now() -> Int64 { Int64(ProcessInfo.processInfo.systemUptime * 1000) }
 
     func start() {
+        loadCursorModels()
         applyConfig()
+        loadProfiles()
         if let data = try? Data(contentsOf: Paths.slots), let saved = try? JSONDecoder().decode(SlotManager.self, from: data) {
             slots = saved
         }
@@ -67,32 +106,245 @@ final class AppModel: ObservableObject {
         }
         keyboard.start()
 
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] notification in
+            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            self?.appActivated(app)
+        }
+
         bridge.onHook = { [weak self] obj in self?.hook(obj) }
         bridge.onExtension = { [weak self] connected in self?.extensionConnected = connected }
         do { try bridge.start(path: Paths.socket) } catch { note("Falha ao abrir o socket da ponte: \(error)") }
 
-        timer = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { [weak self] _ in self?.tick() }
+        // .common (not the default mode) so menus, modal alerts and event tracking do not stop the
+        // heartbeat; without hello every 1 s the firmware drops back to plug and play after 3 s.
+        let t = Timer(timeInterval: 0.02, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    // MARK: - IDE of the active profile
+
+    /// The IDE the active profile drives.
+    private var activeIDE: IDETarget { interpreter.profile.ide }
+    var activeIDEName: String { activeIDE.name }
+    private var drivesCursor: Bool { activeIDE.driver == .cursor }
+
+    private func appActivated(_ app: NSRunningApplication) {
+        guard let id = app.bundleIdentifier else { return }
+        if id != Bundle.main.bundleIdentifier {
+            lastExternalApp = ExternalApp(bundleID: id, name: app.localizedName ?? id)
+        }
+        guard config.cursorBundleIDs.contains(id) else { return }
+        readSnapshot { [weak self] snap in
+            guard let self else { return }
+            self.adopt(snap)
+            self.syncWithCursor(now: self.now(), force: true)
+        }
+    }
+
+    /// "Usar o app da frente" in the configuration window: the edited profile now drives that app.
+    func frontAppTarget() -> IDETarget? {
+        lastExternalApp.map { IDETarget.detect(bundleID: $0.bundleID, name: $0.name) }
+    }
+
+    /// Apps that can be chosen as the IDE of a profile: the ones running now, plus Cursor.
+    func runningApps() -> [IDETarget] {
+        let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+        let targets = apps.compactMap { app in
+            app.bundleIdentifier.map { IDETarget.detect(bundleID: $0, name: app.localizedName ?? $0) }
+        }
+        let withCursor = targets.contains { $0.bundleID == IDETarget.cursorBundleID } ? targets : [IDETarget.cursor] + targets
+        return withCursor.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private var ideFront: Bool {
+        if drivesCursor { return ax.isFrontmost }
+        return NSWorkspace.shared.frontmostApplication?.bundleIdentifier == activeIDE.bundleID
+    }
+
+    private var canAct: Bool { !config.onlyWhenCursorFrontmost || ideFront }
+
+    /// Runs `work` now, or after bringing the profile's IDE forward when it is not in front.
+    private func withIDE(_ work: @escaping () -> Void) {
+        guard config.onlyWhenCursorFrontmost, !ideFront else { work(); return }
+        guard config.activateIDEOnInput else { return }
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: activeIDE.bundleID).first else {
+            note("\(activeIDE.name) não está aberta")
+            beep(400, 60)
+            return
+        }
+        app.activate()
+        waitUntilIDEFront(attempts: 10, work: work)
+    }
+
+    private func waitUntilIDEFront(attempts: Int, work: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(120)) { [weak self] in
+            guard let self else { return }
+            if self.ideFront || attempts <= 1 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(180), execute: work)
+            } else {
+                self.waitUntilIDEFront(attempts: attempts - 1, work: work)
+            }
+        }
+    }
+
+    /// Effort, model and mode state live in Cursor's database; other IDEs only get shortcuts.
+    private func withCursorDriver(_ work: @escaping () -> Void) {
+        guard drivesCursor else {
+            note("Esta função só existe no Cursor")
+            return
+        }
+        withIDE(work)
+    }
+
+    // MARK: - Profiles
+
+    private func loadProfiles() {
+        let loaded = ProfileStore.load(try? Data(contentsOf: Paths.profiles))
+        profiles = loaded.set
+        if loaded.migrated { saveProfiles() }
+        interpreter.profile = profiles.profile(number: activeProfile)
+    }
+
+    private func saveProfiles() {
+        guard let data = try? ProfileStore.encode(profiles) else { return }
+        try? FileManager.default.createDirectory(at: Paths.support, withIntermediateDirectories: true)
+        try? data.write(to: Paths.profiles, options: .atomic)
+    }
+
+    /// The firmware reports the profile (sm.hello reply, device.status or sm.profile event): follow it.
+    private func adoptProfile(_ n: Int) {
+        guard (1...ProfileSet.profileCount).contains(n) else { return }
+        guard n != activeProfile else { return }
+        activeProfile = n
+        interpreter.profile = profiles.profile(number: n)
+        lightsDirty = true
+        note("Perfil \(n)")
+    }
+
+    /// The configuration window edited the profiles: save, and apply at once when the active one changed.
+    func updateProfiles(_ set: ProfileSet) {
+        guard set != profiles else { return }
+        profiles = set
+        saveProfiles()
+        interpreter.profile = profiles.profile(number: activeProfile)
+        lightsDirty = true
+    }
+
+    func setStatusColor(_ rgb: UInt32, for status: AgentStatus) {
+        config.statusColors[status] = rgb
+        persistStatusColors()
+    }
+
+    func resetStatusColors() {
+        config.statusColors = .default
+        persistStatusColors()
+    }
+
+    private func persistStatusColors() {
+        try? config.save(to: Paths.config)
+        lightsDirty = true
+    }
+
+    /// Live effort for the status strip: 0-based level and number of levels.
+    var effortLevel: (index: Int?, count: Int?) { (effort.levelIndex, effort.levelCount) }
+    var effortRGB: UInt32? {
+        effort.currentValue.flatMap { config.ringColors.effort($0, model: catalogModelID) } ?? effort.rgb
+    }
+    private var catalogModelID: String? { modelCatalog.model(matching: currentModelID)?.id }
+
+    /// Enabled Cursor models that have an effort parameter (levels already without the blocked ones).
+    var effortModels: [CursorModel] {
+        modelCatalog.enabled.compactMap { id in modelCatalog.catalog.first { $0.id == id && $0.effort != nil } }
+    }
+    var modeRGB: UInt32? { currentMode.map { config.ringColors.mode($0.id) } }
+
+    func setModeColor(_ rgb: UInt32, for id: String) {
+        config.ringColors.modes[id] = rgb
+        persistStatusColors()
+    }
+
+    func setEffortColor(_ rgb: UInt32, for value: String, model: String?) {
+        config.ringColors.setEffort(rgb, for: value, model: model)
+        persistStatusColors()
+    }
+
+    func clearEffortColors(model: String) {
+        config.ringColors.clearEfforts(model: model)
+        persistStatusColors()
+    }
+
+    func resetRingColors() {
+        config.ringColors = .default
+        persistStatusColors()
+    }
+
+    /// Name of the model for the status strip (the knob's choice, else what Cursor reports).
+    var modelLabel: String? {
+        if let other = otherModelName { return other }
+        return config.models.indices.contains(modelIndex) ? config.models[modelIndex].label : nil
+    }
+
+    /// Asks the keyboard to switch profile ("Usar no teclado" in the configuration window).
+    func selectProfile(_ n: Int) {
+        guard (1...ProfileSet.profileCount).contains(n) else { return }
+        helloID += 1
+        keyboard.send(DeviceCodec.profileSet(id: helloID, n: n))
+        adoptProfile(n)   // the firmware emits no event after sm.profile.set
+    }
+
+    /// Os modelos do knob são os habilitados no Cursor; sem leitura, vale a lista do config.json.
+    private func loadCursorModels() {
+        guard let settings = store.modelSettings() else { return }
+        modelCatalog = settings
+        let presets = CursorModelMenu.presets(for: settings)
+        if !presets.isEmpty { config.models = presets }
+        refreshEffortSupport()
     }
 
     func applyConfig() {
         interpreter.longPressMs = config.longPressMs
         interpreter.invertEncoder = config.invertEncoder
-        selector.reset(count: config.models.count)
-        selector.delayMs = config.modelApplyDelayMs
         joystick.repeatMs = Int64(config.scrollRepeatMs)
         ax.bundleIDs = config.cursorBundleIDs
-        modelIndex = selector.index
+        modelIndex = min(modelIndex, max(0, config.models.count - 1))
     }
 
     func reloadConfig() {
         config = SMConfig.load(from: Paths.config)
+        loadCursorModels()
         applyConfig()
         note("Configuração recarregada")
     }
 
+    /// Clears a stale Accessibility entry (a rebuild with another signature keeps the old, now
+    /// invalid one checked in System Settings) and asks again, which re-adds the app to the list.
     func requestAccessibility() {
+        if !AXIsProcessTrusted(), let id = Bundle.main.bundleIdentifier {
+            let reset = Process()
+            reset.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            reset.arguments = ["reset", "Accessibility", id]
+            try? reset.run()
+            reset.waitUntilExit()
+        }
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         accessibilityOK = AXIsProcessTrustedWithOptions(opts)
+    }
+
+    /// Without Accessibility macOS silently drops every synthesized key, so say so instead of
+    /// pretending the action happened.
+    private var canSendKeys: Bool {
+        if AXIsProcessTrusted() { return true }
+        accessibilityOK = false
+        let t = now()
+        if t - lastMissingAccessNoteAt > Self.missingAccessNoteEveryMs {
+            lastMissingAccessNoteAt = t
+            note("Sem permissão de Acessibilidade: o Cursor não recebe as teclas. Use o botão do menu.")
+            beep(400, 80)
+        }
+        return false
     }
 
     // MARK: - Loop
@@ -105,13 +357,24 @@ final class AppModel: ObservableObject {
             keyboard.send(DeviceCodec.hello(id: helloID, appVersion: Self.version))
         }
         for intent in interpreter.tick(now: t) { perform(intent) }
-        if let i = selector.due(now: t) { applyModel(i) }
-        if let dir = joystick.tick(now: t) { joystickStep(dir) }
+        if let key = pacedKeys.pop(now: t) {
+            sendPaced(key, now: t)
+            if pacedKeys.isEmpty { scheduleQuickSync() }
+        }
+        if pendingEffortPresses > 0, t >= effortFlushAt { flushEffort(now: t) }
+        if let key = effortKeys.pop(now: t) {
+            sendPaced(key, now: t)
+            if effortKeys.isEmpty { scheduleQuickSync() }
+        }
+        if t >= pickerSettleUntil, let action = pickerKeys.pop(now: t) { sendPicker(action, now: t) }
+        confirmPickerIfIdle(now: t)
+        if joystick.tick(now: t) != nil { runJoystick(joystickCommand) }
         if t - lastAXPoll >= 700 {
             lastAXPoll = t
             accessibilityOK = AXIsProcessTrusted()
         }
-        if t - lastSnapshotAt >= 2000 { refreshSnapshot() }
+        if t - lastSnapshotAt >= Self.snapshotEveryMs { refreshSnapshot() }
+        if t - lastLiveSyncAt >= Self.liveSyncEveryMs { syncWithCursor(now: t) }
         if device != nil, lightsDirty || t - lastLightsPush >= 2000 { pushLights(now: t) }
     }
 
@@ -120,8 +383,9 @@ final class AppModel: ObservableObject {
     /// Reads state.vscdb off the main thread and delivers the snapshot on the main thread.
     private func readSnapshot(_ done: @escaping (CursorSnapshot) -> Void) {
         let store = self.store
+        let boundIDs = slots.slots.compactMap { $0.status != .unbound ? $0.conversationID : nil }
         storeQueue.async {
-            let snap = store.snapshot()
+            let snap = store.snapshot(boundIDs: boundIDs)
             DispatchQueue.main.async { done(snap) }
         }
     }
@@ -145,8 +409,15 @@ final class AppModel: ObservableObject {
         }
         let previous = snapshot.selectedAgent
         snapshot = snap
+        if snap.selectedAgent != previous {
+            conversationChanged()
+            refreshMode(changedFrom: nil, attempts: 1, flash: false)
+        }
         var s = slots
         s.reconcile(with: snap.headers)
+        s.applyPendingQuestions(snap.pendingQuestionIDs)
+        s.applyCompleted(snap.completedIDs, focusedID: ax.isFrontmost ? snap.selectedAgent : nil)
+        s.applyPlansReady(snap.planReadyIDs)
         if ax.isFrontmost, snap.selectedAgent != previous, let sel = snap.selectedAgent {
             s.selectedConversationChanged(id: sel, title: snap.headers.first(where: { $0.id == sel })?.displayTitle)
         }
@@ -176,8 +447,24 @@ final class AppModel: ObservableObject {
     private func pushLights(now t: Int64) {
         lightsDirty = false
         lastLightsPush = t
-        let commands = LightSpec(rgb: extensionConnected ? 0xFFFFFF : 0xF59E0B, brightness: 0.08)
-        keyboard.send(DeviceCodec.lights(agents: slots.lights(), ambient: .off, commands: commands))
+        // Command keys stay off unless they show something: ⚡ the effort level, the mode key the mode.
+        // A colour the profile chose also shows; the ring follows the mode unless the profile fixes it.
+        let profile = interpreter.profile
+        let ambient: LightSpec
+        if let flash = ringFlash, t < flash.until {
+            ambient = LightSpec(rgb: flash.rgb, brightness: 1.0)
+        } else {
+            ringFlash = nil
+            ambient = KeyLights.ring(profile: profile, modeRGB: modeRGB)
+        }
+        let keys = KeyLights.lights(profile: profile, effortRGB: effortRGB, modeRGB: modeRGB)
+        var agents = KeyLights.agentLights(profile: profile, slots: slots, colors: config.statusColors)
+        if let slot = bindingSlot, agents.indices.contains(slot) {
+            agents[slot] = LightSpec(rgb: 0xFFFFFF, brightness: 1.0, effect: 4, speed: 0.9)
+        }
+        keyboard.send(DeviceCodec.lights(agents: agents,
+                                         ambient: ambient, commands: .off,
+                                         keys: keys.map { Optional($0) }))
     }
 
     // MARK: - Mensagens do teclado
@@ -185,10 +472,13 @@ final class AppModel: ObservableObject {
     private func deviceMessage(_ json: String) {
         switch DeviceCodec.decode(json) {
         case .input(let input):
-            if case .touch(let down) = input { touchHeld = down }
+            lastInputAt = now()
             for intent in interpreter.handle(input, now: now()) { perform(intent) }
+        case .profile(let n):
+            adoptProfile(n)
         case .reply(_, let result, let error):
             if let error { note("Teclado: \(error)") }
+            if let p = result?["profile"]?.number { adoptProfile(Int(p)) }
             if let fw = result?["firmware"]?.string { firmware = fw }
             if let b = result?["battery"]?.number { battery = Int(b) }
         case .other:
@@ -200,30 +490,51 @@ final class AppModel: ObservableObject {
 
     private func perform(_ intent: Intent) {
         switch intent {
-        case .longPressArmed:
+        case .longPressArmed(let i):
             beep(1400, 40)
+            guard drivesCursor else { return }
+            bindingSlot = i
+            pushLights(now: now())
         case .bindSlot(let i):
+            guard drivesCursor else { bindingSlot = nil; note("Vincular conversas só existe no Cursor"); return }
             bind(i)
         case .focusSlot(let i):
-            focus(i)
-        case .command(let i):
-            guard cursorReady, config.commandKeys.indices.contains(i) else { return }
-            run(config.commandKeys[i].action)
-        case .modelStep(let delta):
-            guard !config.models.isEmpty else { return }
-            let i = selector.step(delta, now: now())
-            modelIndex = i
-            let m = config.models[i]
-            keyboard.send(DeviceCodec.ring(level: i + 1, count: config.models.count, rgb: m.rgb, ms: 2000))
+            withIDE { [weak self] in self?.focusAgent(i) }
+        case .perform(let command):
+            performCommand(command)
+        case .effortStep(let delta):
+            withCursorDriver { [weak self] in self?.effortStep(delta) }
         case .knobPress:
-            guard cursorReady else { return }
-            run(config.knobPress)
+            guard canAct else { return }
+            if picker.confirm(now: now(), force: true) { confirmPicker() } else { run(config.knobPress) }
         case .joystick(let dir):
-            guard cursorReady else { return }
-            joystickScrolls = decideScroll(dir)
-            joystickStep(joystick.press(dir, now: now()))
+            startJoystick(dir)
         case .joystickReleased:
             joystick.release()
+        }
+    }
+
+    private func performCommand(_ command: ProfileCommand) {
+        switch command {
+        case .modeNext:
+            withIDE { [weak self] in
+                guard let self, self.canAct else { return }
+                self.pacedKeys.push(.mode)
+            }
+        case .modelPicker, .panel:
+            withIDE { [weak self] in
+                guard let self, self.canAct, let action = self.config.action(for: command) else { return }
+                self.run(action)
+            }
+        case .closeOrEscape:
+            withIDE { [weak self] in self?.closeOrEscape() }
+        case .enterOrAddToChat:
+            withIDE { [weak self] in self?.enterOrAddToChat() }
+        case .effort, .focusSlot, .model, .scroll, .arrow, .none:
+            break
+        default:
+            guard canAct, let action = config.action(for: command) else { return }
+            run(action)
         }
     }
 
@@ -233,8 +544,10 @@ final class AppModel: ObservableObject {
     private func bind(_ i: Int) {
         readSnapshot { [weak self] snap in
             guard let self else { return }
+            self.bindingSlot = nil
             self.adopt(snap)
             guard let conversation = self.resolveFocus(snap).conversation else {
+                self.lightsDirty = true
                 self.beep(400, 80)
                 self.note("Não identifiquei a conversa em foco. Veja Diagnóstico > Qual conversa está em foco?")
                 return
@@ -254,6 +567,15 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Cursor: the conversation bound to the key. Other IDEs: the key's shortcut (see `ides/`).
+    private func focusAgent(_ i: Int) {
+        guard drivesCursor else {
+            run(.shortcut("ctrl+alt+shift+\(i + 1)"))
+            return
+        }
+        focus(i)
+    }
+
     private func focus(_ i: Int) {
         let slot = slots.slots[i]
         guard slot.status != .unbound else { beep(400, 80); return }
@@ -261,32 +583,64 @@ final class AppModel: ObservableObject {
         var s = slots
         s.focused(i)
         update(s)
-        openConversation(id: slot.conversationID, title: slot.title) { [weak self] ok, how in
+        openConversation(id: slot.conversationID, title: slot.title) { [weak self] ok, detail in
             guard let self else { return }
-            if ok { self.note("Tecla \(i + 1): \(how)") }
+            if ok { self.note("Tecla \(i + 1): conversa aberta (\(detail))") }
             else {
                 self.beep(400, 80)
-                self.note("Não consegui abrir \"\(slot.title ?? ConversationTitle.placeholder)\" no Cursor")
+                self.note("Não consegui abrir \"\(slot.title ?? ConversationTitle.placeholder)\". Tentei: \(detail.isEmpty ? "nada disponível" : detail)")
             }
         }
     }
 
-    /// Bridge extension first (`openComposerFromNotification`, then `openComposer`), then the
-    /// Accessibility tab title. The completion gets (opened, how).
+    private struct NavigationStep {
+        let name: String
+        let run: (@escaping (Bool) -> Void) -> Void
+    }
+
+    /// Tries Accessibility (any window, including the agents window) and then the bridge extension
+    /// (which only reaches the classic window). A step only counts when Cursor's own database
+    /// shows the conversation selected afterwards. The completion gets (opened, detail).
     private func openConversation(id: String?, title: String?, completion: @escaping (Bool, String) -> Void) {
-        let viaAccessibility: () -> Void = { [weak self] in
-            if let self, let title, self.accessibilityOK, self.ax.focusTab(title: title) {
-                completion(true, "aba focada pela Acessibilidade")
-            } else {
-                completion(false, "")
+        var steps: [NavigationStep] = []
+        if let id, bridge.extensionConnected {
+            steps.append(NavigationStep(name: "extensão") { [weak self] done in
+                guard let self else { done(false); return }
+                self.bridge.executeFirst(commands: ["glass.openAgentById", "composer.openComposer"], args: [id]) { ok, _ in
+                    if ok { done(true); return }
+                    self.bridge.execute(command: "composer.openComposerFromNotification", args: [["composerId": id]]) { ok2, _ in done(ok2) }
+                }
+            })
+        }
+        if let title, accessibilityOK {
+            steps.append(NavigationStep(name: "Acessibilidade") { [weak self] done in done(self?.ax.pressItem(titled: title) ?? false) })
+        }
+        runNavigation(steps[...], id: id, tried: [], completion: completion)
+    }
+
+    private func runNavigation(_ steps: ArraySlice<NavigationStep>, id: String?, tried: [String],
+                               completion: @escaping (Bool, String) -> Void) {
+        guard let step = steps.first else { completion(false, tried.joined(separator: ", ")); return }
+        step.run { [weak self] acted in
+            guard let self else { return }
+            let attempted = tried + [step.name]
+            let next = { self.runNavigation(steps.dropFirst(), id: id, tried: attempted, completion: completion) }
+            guard acted else { next(); return }
+            self.confirmSelected(id, attempts: 5) { confirmed in
+                if confirmed { completion(true, step.name) } else { next() }
             }
         }
-        guard let id else { viaAccessibility(); return }
-        bridge.execute(command: "composer.openComposerFromNotification", args: [["composerId": id]]) { [weak self] ok, _ in
-            if ok { completion(true, "conversa aberta pela extensão"); return }
-            guard let self else { viaAccessibility(); return }
-            self.bridge.execute(command: "composer.openComposer", args: [id]) { ok2, _ in
-                if ok2 { completion(true, "conversa aberta pela extensão (openComposer)") } else { viaAccessibility() }
+    }
+
+    private func confirmSelected(_ id: String?, attempts: Int, done: @escaping (Bool) -> Void) {
+        guard let id else { done(true); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self else { return }
+            self.readSnapshot { snap in
+                self.adopt(snap)
+                if snap.selectedAgent == id { done(true); return }
+                if attempts <= 1 { done(false); return }
+                self.confirmSelected(id, attempts: attempts - 1, done: done)
             }
         }
     }
@@ -295,6 +649,7 @@ final class AppModel: ObservableObject {
 
     private func hook(_ obj: [String: Any]) {
         guard let event = HookEvent.parse(obj) else { return }
+        lastHookNote = [event.event, event.toolName].compactMap { $0 }.joined(separator: " · ") + " (\(now() / 1000)s)"
         if let c = event.conversationID { lastHook = (c, now()) }
         var s = slots
         let focusedID = ax.isFrontmost ? snapshot.selectedAgent : nil
@@ -305,32 +660,332 @@ final class AppModel: ObservableObject {
         update(s)
     }
 
-    // MARK: - Modelo
+    // MARK: - Modelo (joystick up/down drives Cursor's own picker)
 
-    private func applyModel(_ i: Int) {
-        guard cursorReady, config.models.indices.contains(i) else { return }
-        let m = config.models[i]
-        run(.sequence([config.openModelPicker, .wait(180), .type(m.search), .wait(220), .shortcut("return")]))
-        note("Modelo: \(m.label)")
+    private func pickerStep(_ dir: JoyDirection) {
+        for action in picker.step(direction: dir, now: now()) { pickerKeys.push(action) }
+    }
+
+    private func confirmPicker() {
+        pickerKeys.push(.confirm)
+    }
+
+    private func confirmPickerIfIdle(now t: Int64) {
+        guard pickerKeys.isEmpty, t >= pickerSettleUntil, picker.confirm(now: t) else { return }
+        confirmPicker()
+    }
+
+    private func sendPicker(_ action: PickerAction, now t: Int64) {
+        guard cursorReady, canSendKeys else {
+            picker.cancel()
+            pickerKeys.clear()
+            return
+        }
+        switch action {
+        case .open:
+            run(config.openModelPicker)
+            pickerSettleUntil = t + Self.pickerOpenSettleMs
+        case .arrow(let dir):
+            KeySynth.press(dir.rawValue)
+        case .confirm:
+            KeySynth.press("return")
+            lastPickerConfirmAt = t
+            scheduleQuickSync()
+        }
+    }
+
+    /// Re-reads Cursor's database soon after the app changed something, instead of waiting for the next poll.
+    private func scheduleQuickSync() {
+        for delay in [Self.afterChangeSyncMs, Self.afterChangeSyncMs + 600] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self] in
+                guard let self else { return }
+                self.syncWithCursor(now: self.now(), force: true)
+            }
+        }
+    }
+
+    // MARK: - Esforço e modo
+
+    /// Sends one paced synthesized keystroke (see `pacedKeys`).
+    private func sendPaced(_ key: PacedKey, now t: Int64) {
+        guard canAct, canSendKeys else { return }
+        switch key {
+        case .mode:
+            if drivesCursor { stepMode() } else { run(config.cycleMode) }
+        case .effort:
+            guard effort.support != .unsupported else {
+                note("Este modelo não tem esforço para trocar")
+                beep(400, 60)
+                return
+            }
+            if drivesCursor, bridge.extensionConnected {
+                bridge.executeFirst(commands: ["glass.cycleModelParameter", "composer.cycleModelParameter"]) { [weak self] ok, _ in
+                    guard let self, !ok else { return }
+                    self.run(self.config.cycleParameter)
+                }
+            } else {
+                run(config.cycleParameter)
+            }
+        }
+    }
+
+    /// Knob: clockwise raises the effort, counter-clockwise lowers it, stopping at both ends.
+    /// Cursor only cycles forward, so going down takes several presses (see `EffortTracker.step`).
+    /// Turns are summed (presses add up modulo the level count) and sent together once the knob rests.
+    private func effortStep(_ delta: Int) {
+        guard effort.support != .unsupported else {
+            note("Este modelo não tem esforço para trocar")
+            beep(400, 60)
+            return
+        }
+        let direction = delta > 0 ? 1 : -1
+        for _ in 0..<abs(delta) {
+            let presses = effort.step(delta: direction, now: now())
+            if presses == 0 { beep(500, 40) }
+            pendingEffortPresses += presses
+        }
+        if let levels = effort.levelCount { pendingEffortPresses %= levels }
+        effortFlushAt = now() + Self.effortFlushMs
+        effortChanged(flash: true)
+    }
+
+    private func flushEffort(now t: Int64) {
+        for _ in 0..<pendingEffortPresses { effortKeys.push(.effort) }
+        pendingEffortPresses = 0
+    }
+
+    private func flashRing(rgb: UInt32, ms: Int) {
+        ringFlash = (rgb, now() + Int64(ms))
+        pushLights(now: now())
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms + 50)) { [weak self] in
+            self?.lightsDirty = true
+        }
+    }
+
+    private func effortChanged(flash: Bool) {
+        effortSummary = effort.summary
+        lightsDirty = true
+        guard flash, let rgb = effortRGB else { return }
+        flashRing(rgb: rgb, ms: Self.effortRingMs)
+        if let summary = effort.summary { note("Esforço: \(summary)") }
+    }
+
+    /// The model in use changed (knob or database): its catalog entry says which parameter ⚡ cycles.
+    /// Name of the model Cursor is using when it is not one of the knob's presets.
+    var otherModelName: String? {
+        guard let id = currentModelID,
+              ModelIDMatcher.index(of: id, in: config.models.map { $0.id ?? "" }) == nil else { return nil }
+        return modelCatalog.model(matching: id)?.displayName ?? id
+    }
+
+    private func setCurrentModel(_ id: String) {
+        guard id != currentModelID else { return }
+        currentModelID = id
+        refreshEffortSupport()
+    }
+
+    private func refreshEffortSupport() {
+        let support: EffortTracker.Support
+        if currentModelID != nil, !modelCatalog.catalog.isEmpty {
+            if let model = modelCatalog.model(matching: currentModelID) {
+                support = model.effort.map { .known($0) } ?? .unsupported
+            } else {
+                support = .unknown
+            }
+        } else {
+            support = .unknown
+        }
+        effort.setSupport(support)
+        effortChanged(flash: false)
+    }
+
+    private func closeOrEscape() {
+        guard canAct, canSendKeys else { return }
+        if picker.isOpen {
+            picker.cancel()
+            pickerKeys.clear()
+            run(.shortcut("escape"))
+            return
+        }
+        guard drivesCursor else {
+            run(.shortcut("cmd+w"))
+            return
+        }
+        if accessibilityOK, ax.listIsOpen() {
+            run(.shortcut("escape"))
+        } else if accessibilityOK, ax.isFocusInEditor() {
+            if bridge.extensionConnected {
+                bridge.closeActiveEditor { [weak self] closed in
+                    guard let self, !closed else { return }
+                    self.run(.shortcut("escape"))
+                }
+            } else {
+                run(.shortcut("cmd+w"))
+            }
+        } else {
+            run(.shortcut("escape"))
+        }
+    }
+
+    private func enterOrAddToChat() {
+        guard canAct, canSendKeys else { return }
+        if drivesCursor, accessibilityOK, ax.hasSelectedText() {
+            run(config.focusChat)
+        } else {
+            run(.shortcut("cmd+return"))
+        }
+    }
+
+    private func stepMode() {
+        let previous = currentMode
+        let next = CursorMode.next(after: currentMode?.id)
+        modeGuard.setLocal(nil, now: now())
+        if bridge.extensionConnected, !next.commands.isEmpty {
+            bridge.executeFirst(commands: next.commands) { [weak self] ok, _ in
+                guard let self else { return }
+                if !ok { self.run(self.config.cycleMode) }
+                self.scheduleModeRefresh(changedFrom: previous)
+            }
+        } else {
+            run(config.cycleMode)
+            scheduleModeRefresh(changedFrom: previous)
+        }
+    }
+
+    private func scheduleModeRefresh(changedFrom previous: CursorMode?) {
+        modeRefreshToken += 1
+        let token = modeRefreshToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+            guard let self, token == self.modeRefreshToken else { return }
+            self.refreshMode(changedFrom: previous, attempts: 6, flash: true)
+        }
+    }
+
+    /// Reads the focused conversation's mode from Cursor's database, retrying while it still equals `previous`.
+    private func refreshMode(changedFrom previous: CursorMode?, attempts: Int, flash: Bool) {
+        guard let id = snapshot.selectedAgent else { return }
+        let store = self.store
+        storeQueue.async { [weak self] in
+            let mode = store.mode(ofConversation: id)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if mode == previous, mode != nil, attempts > 1 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        self.refreshMode(changedFrom: previous, attempts: attempts - 1, flash: flash)
+                    }
+                    return
+                }
+                self.adopt(mode: mode, flash: flash)
+            }
+        }
+    }
+
+    /// While Cursor is in front and the knob is idle, mirrors the model, mode and effort Cursor really has.
+    private func syncWithCursor(now t: Int64, force: Bool = false) {
+        lastLiveSyncAt = t
+        guard drivesCursor, ax.isFrontmost, force || t - lastInputAt >= Self.liveSyncQuietMs, let id = snapshot.selectedAgent else { return }
+        let store = self.store
+        storeQueue.async { [weak self] in
+            let live = store.liveState(ofConversation: id)
+            DispatchQueue.main.async {
+                guard let self, force || self.now() - self.lastInputAt >= Self.liveSyncQuietMs else { return }
+                self.adopt(mode: live.mode, flash: false)
+                self.adopt(modelID: live.modelID)
+                self.adopt(parameters: live.parameters)
+            }
+        }
+    }
+
+    private func adopt(modelID: String?) {
+        guard let modelID else { return }
+        setCurrentModel(modelID)
+        // Variant ids (-thinking, -max, -low…) still map to the base model in the knob list.
+        guard let i = ModelIDMatcher.index(of: modelID, in: config.models.map { $0.id ?? "" }),
+              i != modelIndex else { return }
+        modelIndex = i
+        guard now() - lastPickerConfirmAt < Self.pickerFlashWindowMs else { return }
+        flashRing(rgb: config.models[i].rgb, ms: Self.effortRingMs)
+    }
+
+    private func adopt(parameters: [String: String]) {
+        guard case .known(let parameter) = effort.support else { return }
+        let hadLevel = effort.levelIndex != nil
+        let changed = effort.observe(parameterValue: parameters[parameter.id], now: now())
+        effortChanged(flash: changed && hadLevel)
+    }
+
+    private func adopt(mode reading: CursorMode?, flash: Bool) {
+        guard let reading else { return }
+        modeGuard.observe(reading.id, now: now())
+        guard let shownID = modeGuard.value, shownID != currentMode?.id else { return }
+        let shown = CursorMode.named(shownID)
+        let sameConversation = currentMode != nil
+        currentMode = shown
+        lightsDirty = true
+        guard flash || sameConversation else { return }
+        flashRing(rgb: config.ringColors.mode(shown.id), ms: 1500)
+        note("Modo: \(shown.label)")
+    }
+
+    /// A different conversation is selected: drop what was read for the previous one.
+    private func conversationChanged() {
+        modeGuard.reset()
+        effort.forgetLevel()
+        pendingEffortPresses = 0
+        effortKeys.clear()
+        currentMode = nil
+        effortChanged(flash: false)
+        lightsDirty = true
     }
 
     // MARK: - Joystick
 
-    private func decideScroll(_ dir: JoyDirection) -> Bool {
-        if touchHeld { return false }  // segurando o touch = sempre setas
-        switch config.joystickMode {
-        case .arrows: return false
-        case .scroll: return dir == .up || dir == .down
-        case .auto: return (dir == .up || dir == .down) && !(accessibilityOK && ax.listIsOpen())
+    /// What a direction does now: the profile's choice, plain arrows while touch is held, and arrows
+    /// instead of panels/models while a list or menu needs them.
+    private func resolveJoystick(_ dir: JoyDirection) -> ProfileCommand {
+        if interpreter.touchHeld { return .arrow(dir) }
+        let command = interpreter.profile.joystickCommand(dir)
+        switch command {
+        case .panel, .model:
+            let listNeedsArrows = !picker.isOpen && accessibilityOK && ax.listIsOpen()
+            return listNeedsArrows ? .arrow(dir) : command
+        default:
+            return command
         }
     }
 
-    private func joystickStep(_ dir: JoyDirection) {
-        if joystickScrolls {
-            let lines = Int32(config.scrollLinesPerTick) * (dir == .up ? 1 : -1)
-            KeySynth.scroll(lines: lines, at: ax.chatScrollPoint())
-        } else {
-            KeySynth.press(dir.rawValue)
+    private func startJoystick(_ dir: JoyDirection) {
+        let command = resolveJoystick(dir)
+        let work: (@escaping () -> Void) -> Void
+        switch command {
+        case .model: work = withCursorDriver
+        case .panel, .modeNext, .modelPicker: work = withIDE
+        default: work = { $0() }
+        }
+        work { [weak self] in
+            guard let self else { return }
+            self.joystickCommand = command
+            self.runJoystick(command)
+            switch command {
+            case .model, .scroll, .arrow: _ = self.joystick.press(dir, now: self.now())
+            default: break
+            }
+        }
+    }
+
+    private func runJoystick(_ command: ProfileCommand) {
+        switch command {
+        case .model(let d):
+            guard cursorReady else { return }
+            pickerStep(d)
+        case .scroll(let d):
+            guard canAct, canSendKeys else { return }
+            KeySynth.scroll(lines: Int32(config.scrollLinesPerTick) * (d == .up ? 1 : -1), at: ax.chatScrollPoint())
+        case .arrow(let d):
+            guard canAct, canSendKeys else { return }
+            KeySynth.press(d.rawValue)
+        default:
+            performCommand(command)
         }
     }
 
@@ -339,8 +994,12 @@ final class AppModel: ObservableObject {
     func run(_ action: Action) {
         switch action {
         case .none: break
-        case .shortcut(let s): KeySynth.press(s)
-        case .type(let text): KeySynth.type(text)
+        case .shortcut(let s):
+            guard canAct, canSendKeys else { return }
+            KeySynth.press(s)
+        case .type(let text):
+            guard canAct, canSendKeys else { return }
+            KeySynth.type(text)
         case .wait: break
         case .cursorCommand(let id):
             bridge.execute(command: id) { [weak self] ok, err in

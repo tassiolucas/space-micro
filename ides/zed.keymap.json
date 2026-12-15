@@ -1,0 +1,16 @@
+// Atalhos que o Space Micro envia ao Zed.
+// Junte ao seu ~/.config/zed/keymap.json (dentro da lista, ao lado dos seus blocos).
+// Teclas 1 a 6 = teclas de agente AG00 a AG05; b e p = joystick esquerda e direita; m = modo; e = esforço.
+[
+  {
+    "context": "Workspace",
+    "bindings": {
+      "ctrl-alt-shift-b": "workspace::ToggleLeftDock",
+      "ctrl-alt-shift-p": "workspace::ToggleRightDock",
+      "ctrl-alt-shift-1": "agent::ToggleFocus",
+      "ctrl-alt-shift-2": "agent::NewThread",
+      "ctrl-alt-shift-m": "agent::CycleModeSelector",
+      "ctrl-alt-shift-e": "agent::CycleThinkingEffort"
+    }
+  }
+]

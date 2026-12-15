@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "sm_protocol.hpp"
+#include "app/fallback_keymap.hpp"
 #include "cJSON.h"
 #include <cmath>
 #include <cstring>
@@ -63,6 +64,17 @@ std::string SmProtocol::encoder(int cw) {
 std::string SmProtocol::knob(bool d) { return event("knob", d); }
 std::string SmProtocol::touch(bool d) { return event("touch", d); }
 std::string SmProtocol::power(bool d) { return event("power", d); }
+std::string SmProtocol::profile(unsigned n) {
+    // "method"/"params" match the sm.in events; "m"/"p" are the short aliases of the same message.
+    Json j(cJSON_CreateObject(), cJSON_Delete);
+    cJSON_AddStringToObject(j.get(), "method", "sm.profile");
+    cJSON* params = cJSON_AddObjectToObject(j.get(), "params");
+    cJSON_AddNumberToObject(params, "n", n);
+    cJSON_AddStringToObject(j.get(), "m", "sm.profile");
+    cJSON* p = cJSON_AddObjectToObject(j.get(), "p");
+    cJSON_AddNumberToObject(p, "n", n);
+    return encode(j.get());
+}
 std::string SmProtocol::joystick(const char* dir, bool down) {
     cJSON* p = cJSON_CreateObject();
     cJSON_AddStringToObject(p, "t", "joy");
@@ -108,6 +120,7 @@ std::string SmProtocol::request(const std::string& text, int64_t now, bool& hand
         cJSON_AddNumberToObject(r, "keys", 13);
         if (d.battery >= 0) cJSON_AddNumberToObject(r, "battery", d.battery);
         cJSON_AddBoolToObject(r, "charging", d.charging);
+        cJSON_AddNumberToObject(r, "profile", d.profile);
         return finish(r);
     }
     if (!std::strcmp(method, "sm.lights")) {
@@ -126,7 +139,24 @@ std::string SmProtocol::request(const std::string& text, int64_t now, bool& hand
         const cJSON* v = cJSON_GetObjectItemCaseSensitive(p, "ambient");
         if (v && !parse_light(v, next.ambient)) return error(-32602, "bad ambient");
         v = cJSON_GetObjectItemCaseSensitive(p, "commands");
-        if (v && !parse_light(v, next.commands)) return error(-32602, "bad commands");
+        if (v) {
+            if (!parse_light(v, next.commands)) return error(-32602, "bad commands");
+            next.keyed.fill(false);  // `commands` sets all 7 keys; `keys` below then overrides single ones
+        }
+        v = cJSON_GetObjectItemCaseSensitive(p, "keys");
+        if (v) {
+            if (!cJSON_IsArray(v) || size_t(cJSON_GetArraySize(v)) > aim::command_key_count) return error(-32602, "keys: up to 7");
+            size_t i = 0;
+            const cJSON* k = nullptr;
+            cJSON_ArrayForEach(k, v) {
+                if (!cJSON_IsNull(k)) {  // null keeps that key as it is
+                    if (!next.keyed[i]) next.keys[i] = next.commands;  // a partial light builds on the key's current look
+                    if (!parse_light(k, next.keys[i])) return error(-32602, "bad key light");
+                    next.keyed[i] = true;
+                }
+                ++i;
+            }
+        }
         *lights = next;
         return finish(nullptr);
     }
@@ -152,6 +182,12 @@ std::string SmProtocol::request(const std::string& text, int64_t now, bool& hand
         if (!integer(hz, 100, 10000) || !integer(ms, 0, 2000)) return error(-32602, "hz/ms");
         bool ok = beep && beep(unsigned(hz->valueint), unsigned(ms->valueint));
         return ok ? finish(nullptr) : error(-32000, "beep failed");
+    }
+    if (!std::strcmp(method, "sm.profile.set")) {
+        const cJSON* n = cJSON_IsObject(p) ? cJSON_GetObjectItemCaseSensitive(p, "n") : nullptr;
+        if (!integer(n, 1, kProfileCount)) return error(-32602, "n: 1..3");
+        if (!set_profile || !set_profile(unsigned(n->valueint))) return error(-32000, "profile not set");
+        return finish(nullptr);
     }
     if (!std::strcmp(method, "sm.ble_forget")) {
         if (ble_forget) ble_forget();

@@ -17,6 +17,8 @@ public enum JoyDirection: String, Codable, Sendable, CaseIterable {
 /// Mensagens recebidas do teclado.
 public enum DeviceMessage: Equatable, Sendable {
     case input(DeviceInput)
+    /// The firmware switched profile (touch held 1.5 s): {"method":"sm.profile","params":{"n":N}}, N = 1...3.
+    case profile(Int)
     case reply(id: Int, result: [String: AnyCodableValue]?, error: String?)
     case other(String)
 }
@@ -25,6 +27,12 @@ public enum DeviceCodec {
     public static func decode(_ json: String) -> DeviceMessage {
         guard let data = json.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return .other(json) }
+        // The envelope is method/params; the firmware also duplicates it as m/p, accepted too.
+        if ((obj["m"] ?? obj["method"]) as? String) == "sm.profile" {
+            let p = (obj["p"] ?? obj["params"]) as? [String: Any]
+            if let n = (p?["n"] as? NSNumber)?.intValue, (1...ProfileSet.profileCount).contains(n) { return .profile(n) }
+            return .other(json)
+        }
         if let method = obj["method"] as? String, method == "sm.in", let p = obj["params"] as? [String: Any],
            let t = p["t"] as? String {
             let down = (p["d"] as? NSNumber)?.intValue == 1
@@ -62,16 +70,23 @@ public enum DeviceCodec {
         request("sm.hello", id: id, params: ["app": appVersion])
     }
 
-    public static func lights(agents: [LightSpec?], ambient: LightSpec? = nil, commands: LightSpec? = nil) -> String {
+    /// `keys` (optional, newer firmware): one entry per ACT06...ACT12 (⚡ ✓ ⊗ ↗ 🎤 ✎ ↵); a non-nil entry
+    /// overrides `commands` for that key, nil keeps it. Older firmware ignores the field.
+    public static func lights(agents: [LightSpec?], ambient: LightSpec? = nil, commands: LightSpec? = nil,
+                              keys: [LightSpec?]? = nil) -> String {
         var p: [String: Any] = ["agents": agents.map { spec -> Any in spec?.json ?? NSNull() }]
         if let ambient { p["ambient"] = ambient.json }
         if let commands { p["commands"] = commands.json }
+        if let keys { p["keys"] = keys.map { spec -> Any in spec?.json ?? NSNull() } }
         return request("sm.lights", id: nil, params: p)
     }
 
     public static func ring(level: Int, count: Int, rgb: UInt32, ms: Int = 1500) -> String {
-        request("sm.ring", id: nil, params: ["level": level, "count": count, "c": Int(rgb), "ms": ms])
+        request("sm.ring", id: nil, params: ["level": level, "count": count, "c": Int(LEDColor.calibrate(rgb)), "ms": ms])
     }
+
+    /// Asks the firmware to switch to profile `n` (1...3).
+    public static func profileSet(id: Int, n: Int) -> String { request("sm.profile.set", id: id, params: ["n": n]) }
 
     public static func beep(hz: Int, ms: Int) -> String {
         request("sm.beep", id: nil, params: ["hz": hz, "ms": ms])
@@ -89,7 +104,21 @@ public struct LightSpec: Equatable, Codable, Sendable {
         self.rgb = rgb; self.brightness = brightness; self.effect = effect; self.speed = speed
     }
     public static let off = LightSpec(rgb: 0, brightness: 0, effect: 0)
-    var json: [String: Any] { ["c": Int(rgb), "b": brightness, "e": effect, "s": speed] }
+    var json: [String: Any] { ["c": Int(LEDColor.calibrate(rgb)), "b": brightness, "e": effect, "s": speed] }
+}
+
+/// The WS2812B channels are linear while screen colours are not: without a gamma curve the
+/// blue and red channels look far too strong (a green turns teal, a yellow turns pale).
+public enum LEDColor {
+    public static let gamma = 2.2
+
+    public static func calibrate(_ rgb: UInt32) -> UInt32 {
+        func channel(_ shift: UInt32) -> UInt32 {
+            let value = Double((rgb >> shift) & 0xFF) / 255
+            return UInt32((pow(value, gamma) * 255).rounded()) & 0xFF
+        }
+        return channel(16) << 16 | channel(8) << 8 | channel(0)
+    }
 }
 
 /// Valor JSON simples para respostas do aparelho.

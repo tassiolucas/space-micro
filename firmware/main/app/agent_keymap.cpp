@@ -35,7 +35,7 @@ void AgentKeymap::set_linked(bool linked, Actions& out) {
 
 void AgentKeymap::on_input(const Input& in, int64_t now, Actions& out) {
     if (in.kind == Input::Kind::Touch) { on_touch(in.pressed, now, out); return; }
-    // Any other input while touch is held cancels the bond-erase gesture.
+    // Any other input while touch is held cancels the profile and bond-erase gestures.
     if (touch_down_) touch_dirty_ = true;
     if (linked_) return;
     switch (in.kind) {
@@ -51,13 +51,29 @@ void AgentKeymap::on_touch(bool pressed, int64_t now, Actions& out) {
     if (pressed) {
         touch_down_ = true;
         touch_dirty_ = false;
-        touch_first_detent_ = true;
+        profile_switched_ = false;
         touch_since_ = now;
         return;
     }
     if (touch_down_ && !touch_dirty_ && now - touch_since_ >= Timing::bond_erase_ms)
         out.add({Action::Kind::EraseBond});
     touch_down_ = false;
+}
+
+bool AgentKeymap::set_profile(unsigned n) {
+    if (!valid_profile(n)) return false;
+    profile_ = uint8_t(n);
+    return true;
+}
+// Fires once per hold, at the threshold (called from tick, so it works while linked too).
+void AgentKeymap::check_profile_hold(int64_t now, Actions& out) {
+    if (!touch_down_ || touch_dirty_ || profile_switched_ || now - touch_since_ < Timing::profile_hold_ms) return;
+    profile_switched_ = true;
+    profile_ = next_profile(profile_);
+    blink_start_ = now;
+    Action a{Action::Kind::SaveProfile};
+    a.profile = profile_;
+    out.add(a);
 }
 
 void AgentKeymap::on_key(const Input& in, int64_t now, Actions& out) {
@@ -71,22 +87,17 @@ void AgentKeymap::on_key(const Input& in, int64_t now, Actions& out) {
         out.add({Action::Kind::SaveHostOs, 0, {}, os_});
         return;
     }
-    press(key, key_chord(os_, key), out);
+    if (key == kAct09) {  // arrow click: next agent mode = focus the chat, then Shift+Tab once it has focus
+        out.add({Action::Kind::Tap, kTapSource, focus_chat(os_), os_});
+        enqueue(next_due(now, now + Timing::mode_arrow_delay_ms), cycle_mode);
+        return;
+    }
+    press(key, profile_key_chord(profile_, os_, key), out);
 }
 
 void AgentKeymap::on_encoder(int direction, int64_t now, Actions& out) {
     if (direction == 0) return;
     const bool clockwise = direction > 0;
-    if (touch_down_) {  // touch + rotation: focus the chat once, then cycle agent modes
-        if (touch_first_detent_) {
-            touch_first_detent_ = false;
-            out.add({Action::Kind::Tap, kTapSource, focus_chat(os_), os_});
-            enqueue(next_due(now, now + Timing::touch_arrow_delay_ms), cycle_mode);
-        } else {
-            enqueue(next_due(now, now), cycle_mode);
-        }
-        return;
-    }
     if (reasoning_armed(now)) {  // either direction cycles the parameter, and renews the window
         reasoning_until_ = now + Timing::reasoning_ms;
         enqueue(next_due(now, now), cycle_parameter(os_));
@@ -139,6 +150,7 @@ void AgentKeymap::drain(int64_t now, Actions& out) {
     }
 }
 void AgentKeymap::tick(int64_t now, Actions& out) {
+    check_profile_hold(now, out);
     if (linked_) return;
     drain(now, out);
     if (picker_open_ && queued_ == 0 && now >= picker_idle_deadline_) {

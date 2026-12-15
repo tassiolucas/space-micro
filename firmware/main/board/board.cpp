@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 namespace aim {
+static_assert(command_pixels.size()==command_key_count,"one pixel per command key");
 namespace {
 gpio_num_t pin(int p) { return static_cast<gpio_num_t>(p); }
 esp_err_t output(int p,int value) {
@@ -145,24 +146,37 @@ esp_err_t Board::show() {
     ESP_RETURN_ON_ERROR(rmt_transmit(rmt,encoder,symbols.data(),sizeof(symbols),&cfg),"basic","pixels");
     ESP_RETURN_ON_ERROR(rmt_tx_wait_all_done(rmt,100),"basic","pixels wait");dirty=false;return ESP_OK;
 }
+namespace {
+struct Shade { uint32_t rgb; float brightness, phase; };
+// Colour and brightness of a light at `now` for every effect except the snake (which needs the group).
+Shade shade(const Light& light,int64_t now) {
+    Shade s{light.rgb,light.brightness,std::fmod(float(now)/1000*(0.2f+light.speed*2),1.0f)};
+    if(light.effect==0)s.brightness=0;
+    else if(light.effect==4)s.brightness*=0.5f-0.5f*std::cos(s.phase*6.2831853f);
+    else if(light.effect==6)s.brightness*=0.75f-0.25f*std::cos(s.phase*6.2831853f);
+    else if(light.effect==5)s.brightness*=0.4f+0.6f*s.phase;
+    else if(light.effect==3) {
+        auto wave=[&](float offset) {return uint32_t((0.5f+0.5f*std::sin((s.phase+offset)*6.2831853f))*255);};
+        s.rgb=(wave(0)<<16)|(wave(0.3333f)<<8)|wave(0.6667f);
+    }
+    return s;
+}
+}
 void Board::render(const Lights& lights,int64_t now) {
     auto apply=[&](unsigned group,const Light& light) {
-        float b=light.brightness;uint32_t rgb=light.rgb;
-        float phase=std::fmod(float(now)/1000*(0.2f+light.speed*2),1.0f);
-        if(light.effect==0)b=0;
-        else if(light.effect==4)b*=0.5f-0.5f*std::cos(phase*6.2831853f);
-        else if(light.effect==6)b*=0.75f-0.25f*std::cos(phase*6.2831853f);
-        else if(light.effect==5)b*=0.4f+0.6f*phase;
-        else if(light.effect==3) {
-            auto wave=[&](float offset) {return uint32_t((0.5f+0.5f*std::sin((phase+offset)*6.2831853f))*255);};
-            rgb=(wave(0)<<16)|(wave(0.3333f)<<8)|wave(0.6667f);
-        }
+        const Shade s=shade(light,now);
         if(light.effect==2&&group<2) {
-            unsigned count=group==0?8:7,active=unsigned(phase*count)%count;
-            for(unsigned i=0;i<count;++i)pixel(group==0?i:command_pixels[i],rgb,i==active?b:0);
-        } else region(group,rgb,b);
+            unsigned count=group==0?8:7,active=unsigned(s.phase*count)%count;
+            for(unsigned i=0;i<count;++i)pixel(group==0?i:command_pixels[i],s.rgb,i==active?s.brightness:0);
+        } else region(group,s.rgb,s.brightness);
     };
     apply(0,lights.ambient);apply(1,lights.commands);
+    // A key with its own light replaces what the group drew on its pixel (the snake becomes solid on one key).
+    for(unsigned i=0;i<command_key_count;++i) {
+        if(!lights.keyed[i])continue;
+        const Shade s=shade(lights.keys[i],now);
+        pixel(command_pixels[i],s.rgb,s.brightness);
+    }
     for(unsigned i=0;i<6;++i)apply(i+2,lights.agents[i]);
 }
 bool Board::tone(unsigned hz,unsigned duration) {

@@ -1,0 +1,11 @@
+// Atalhos que o Space Micro envia a VS Code e forks (VSCodium, Windsurf).
+// Cole em: Command Palette > "Preferences: Open Keyboard Shortcuts (JSON)".
+// Teclas 1 a 6 = teclas de agente AG00 a AG05; b e p = joystick esquerda e direita; m = modo.
+// A 1 abre o chat; ajuste os comandos de 2 a 6 ao seu fluxo (o VS Code não expõe chats numerados).
+[
+  { "key": "ctrl+alt+shift+b", "command": "workbench.action.toggleSidebarVisibility" },
+  { "key": "ctrl+alt+shift+p", "command": "workbench.action.toggleAuxiliaryBar" },
+  { "key": "ctrl+alt+shift+1", "command": "workbench.action.chat.open" },
+  { "key": "ctrl+alt+shift+2", "command": "workbench.action.chat.newChat" },
+  { "key": "ctrl+alt+shift+m", "command": "workbench.action.chat.openModePicker" }
+]

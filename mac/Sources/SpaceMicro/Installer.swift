@@ -6,6 +6,7 @@ enum Paths {
     static let socket = support.appendingPathComponent("bridge.sock").path
     static let config = support.appendingPathComponent("config.json")
     static let slots = support.appendingPathComponent("slots.json")
+    static let profiles = support.appendingPathComponent("profiles.json")
     static let cursorDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cursor", isDirectory: true)
     static let hooksJSON = cursorDir.appendingPathComponent("hooks.json")
     static let hookScript = cursorDir.appendingPathComponent("hooks/space-micro-hook.sh")
@@ -14,7 +15,7 @@ enum Paths {
 
 /// Instala o script e as entradas em ~/.cursor/hooks.json sem apagar hooks que você já tenha.
 enum HookInstaller {
-    static let events = ["sessionStart", "beforeSubmitPrompt", "postToolUse", "afterAgentResponse", "stop", "sessionEnd"]
+    static let events = ["sessionStart", "beforeSubmitPrompt", "preToolUse", "postToolUse", "afterAgentResponse", "stop", "sessionEnd"]
     static let marker = "space-micro-hook.sh"
 
     static let script = """
@@ -36,8 +37,13 @@ enum HookInstaller {
     """
 
     static var isInstalled: Bool {
-        guard let data = try? Data(contentsOf: Paths.hooksJSON), let text = String(data: data, encoding: .utf8) else { return false }
-        return text.contains(marker) && FileManager.default.isExecutableFile(atPath: Paths.hookScript.path)
+        guard let data = try? Data(contentsOf: Paths.hooksJSON),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let hooks = root["hooks"] as? [String: Any] else { return false }
+        let registered = events.allSatisfy { event in
+            (hooks[event] as? [[String: Any]] ?? []).contains { (($0["command"] as? String) ?? "").contains(marker) }
+        }
+        return registered && FileManager.default.isExecutableFile(atPath: Paths.hookScript.path)
     }
 
     static func install() throws {

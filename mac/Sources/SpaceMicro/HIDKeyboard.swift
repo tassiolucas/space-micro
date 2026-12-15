@@ -36,7 +36,7 @@ final class HIDKeyboard {
         IOHIDManagerRegisterDeviceRemovalCallback(manager, { ctx, _, _, device in
             Unmanaged<HIDKeyboard>.fromOpaque(ctx!).takeUnretainedValue().removed(device)
         }, ctx)
-        IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+        IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)  // keeps input alive during menus and modal alerts
         let result = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
         if result == kIOReturnNotPermitted { onPermissionProblem?() }
     }

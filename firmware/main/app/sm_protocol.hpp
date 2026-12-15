@@ -16,6 +16,7 @@ struct Ring {
 struct DeviceInfo {
     std::string firmware, transport;
     int battery = -1;
+    int profile = 1;
     bool charging = false;
 };
 class SmProtocol {
@@ -25,6 +26,8 @@ public:
     std::function<DeviceInfo()> info;
     std::function<bool(unsigned hz, unsigned ms)> beep;
     std::function<void()> ble_forget;
+    // sm.profile.set: applies and saves the profile (already validated to 1..3); false if it could not be applied.
+    std::function<bool(unsigned)> set_profile;
     // Chamado em todo sm.hello válido: o app está vivo neste link.
     std::function<void()> heartbeat;
     // Retorna a resposta JSON (vazia para notificação) ou nullopt-like "" + handled=false
@@ -37,5 +40,6 @@ public:
     static std::string joystick(const char* dir, bool down);
     static std::string touch(bool down);
     static std::string power(bool down);
+    static std::string profile(unsigned n);  // {"method":"sm.profile","params":{"n":N}} (+ short aliases m/p)
 };
 }

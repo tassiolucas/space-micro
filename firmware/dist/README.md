@@ -1,4 +1,4 @@
-# Firmware pronto para gravar — 0.1.0-space-micro
+# Firmware pronto para gravar — 0.2.0-space-micro
 
 Compilado com ESP-IDF 5.5.4 (identidade "Space Micro", 303A:8362). Para gravar, **não precisa do ESP-IDF**:
 só Python + `pip install esptool pyserial`. Passo a passo em [../../docs/FLASHING.md](../../docs/FLASHING.md).

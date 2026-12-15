@@ -107,6 +107,7 @@ std::string Protocol::request(const std::string& text) {
         const cJSON* k=cJSON_GetObjectItemCaseSensitive(p,"keys");
         if(!a&&!k)return error(-32602,"Expected ambient or keys");
         if((a&&!parse_light(a,next.ambient))||(k&&!parse_light(k,next.commands)))return error(-32602,"Invalid light");
+        next.keyed.fill(false);  // `keys` sets every command key again
         lights=next; result=cJSON_CreateBool(true);
     } else return error(-32601,"Method not found");
     if(!result)return error(-32603,"Internal error");

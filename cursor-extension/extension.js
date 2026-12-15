@@ -29,6 +29,13 @@ function send(obj) {
   if (socket && !socket.destroyed) socket.write(JSON.stringify(obj) + '\n');
 }
 
+let commandCache = null;
+
+async function knownCommands() {
+  if (!commandCache) commandCache = new Set(await vscode.commands.getCommands(true));
+  return commandCache;
+}
+
 async function handle(msg) {
   if (msg.type === 'exec') {
     try {
@@ -38,8 +45,37 @@ async function handle(msg) {
       log(`exec ${msg.command} falhou: ${e && e.message}`);
       send({ type: 'result', id: msg.id, ok: false, error: String(e && e.message || e) });
     }
+  } else if (msg.type === 'execFirst') {
+    const list = Array.isArray(msg.commands) ? msg.commands : [];
+    const known = await knownCommands();
+    const target = list.find(c => known.has(c));
+    if (!target) {
+      send({ type: 'result', id: msg.id, ok: false, error: 'nenhum comando disponível' });
+      return;
+    }
+    try {
+      await vscode.commands.executeCommand(target, ...(msg.args || []));
+      send({ type: 'result', id: msg.id, ok: true, command: target });
+    } catch (e) {
+      log(`execFirst ${target} falhou: ${e && e.message}`);
+      send({ type: 'result', id: msg.id, ok: false, error: String(e && e.message || e) });
+    }
+  } else if (msg.type === 'closeActiveEditor') {
+    const activeTab = vscode.window.tabGroups && vscode.window.tabGroups.activeTabGroup && vscode.window.tabGroups.activeTabGroup.activeTab;
+    if (!activeTab) {
+      send({ type: 'result', id: msg.id, ok: true, closed: false });
+      return;
+    }
+    try {
+      await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+      send({ type: 'result', id: msg.id, ok: true, closed: true });
+    } catch (e) {
+      log(`closeActiveEditor falhou: ${e && e.message}`);
+      send({ type: 'result', id: msg.id, ok: false, closed: false, error: String(e && e.message || e) });
+    }
   } else if (msg.type === 'listCommands') {
     const all = await vscode.commands.getCommands(true);
+    commandCache = new Set(all);
     const re = new RegExp(msg.filter || '.', 'i');
     send({ type: 'result', id: msg.id, ok: true, commands: all.filter(c => re.test(c)) });
   }

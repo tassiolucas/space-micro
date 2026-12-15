@@ -23,7 +23,15 @@ private:
 };
 bool send_fragments(const std::string&,const std::function<bool(const uint8_t*,size_t)>&);
 struct Light { uint32_t rgb=0; float brightness=0.15f, speed=0.5f; uint8_t effect=1; };
-struct Lights { std::array<Light,6> agents{}; Light ambient{}, commands{}; };
+// `commands` lights all 7 command keys (ACT06..ACT12, pins.hpp command_pixels order); a key flagged in
+// `keyed` shows its own entry of `keys` instead.
+inline constexpr size_t command_key_count = 7;
+struct Lights {
+    std::array<Light,6> agents{};
+    Light ambient{}, commands{};
+    std::array<Light,command_key_count> keys{};
+    std::array<bool,command_key_count> keyed{};
+};
 // 回调返回 JSON 对象文本。协议核心无需硬件或 ESP-IDF，便于主机测试。
 class Protocol {
 public:

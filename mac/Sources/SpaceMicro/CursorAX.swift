@@ -24,6 +24,28 @@ final class CursorAX {
 
     func activate() { app?.activate() }
 
+    func hasSelectedText() -> Bool {
+        guard let app = appElement(), let focused: AXUIElement = attr(app, kAXFocusedUIElementAttribute) else { return false }
+        let selected: String? = attr(focused, kAXSelectedTextAttribute)
+        return selected?.isEmpty == false
+    }
+
+    func isFocusInEditor() -> Bool {
+        guard let app = appElement(), let focused: AXUIElement = attr(app, kAXFocusedUIElementAttribute) else { return false }
+        let chatMarkers = ["composer", "aislash", "aichat", "chat", "agent", "prompt"]
+        let editorMarkers = ["editor-instance", "editor-group-container", "editor-container", "part editor", "monaco-editor", "view-lines"]
+        var node: AXUIElement? = focused
+        var sawEditor = false
+        for _ in 0..<12 {
+            guard let n = node else { break }
+            let h = hintText(n)
+            if chatMarkers.contains(where: { h.contains($0) }) { return false }
+            if editorMarkers.contains(where: { h.contains($0) }) { sawEditor = true }
+            node = parent(n)
+        }
+        return sawEditor
+    }
+
     private var enabledPIDs = Set<pid_t>()
     private func appElement() -> AXUIElement? {
         guard let pid = app?.processIdentifier else { return nil }
@@ -123,6 +145,59 @@ final class CursorAX {
     func focusTab(title: String) -> Bool {
         guard let tab = chatTabs().first(where: { $0.title == title }) else { return false }
         return AXUIElementPerformAction(tab.element, kAXPressAction as CFString) == .success
+    }
+
+    /// Aciona o elemento com este texto em qualquer janela do Cursor (inclusive a de agentes, cujos itens não são `AXTab`).
+    func pressItem(titled title: String) -> Bool {
+        guard let app = appElement() else { return false }
+        let wanted = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !wanted.isEmpty else { return false }
+        let windows: [AXUIElement] = attr(app, kAXWindowsAttribute) ?? []
+        var found: AXUIElement?
+        for window in windows where found == nil {
+            walk(window) { el in
+                guard self.ownText(el) == wanted else { return false }
+                found = el
+                return true
+            }
+        }
+        guard let target = found else { return false }
+        return press(target) || click(target)
+    }
+
+    private func ownText(_ el: AXUIElement) -> String {
+        for name in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute] {
+            if let text: String = attr(el, name), !text.isEmpty {
+                return text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            }
+        }
+        return ""
+    }
+
+    private func press(_ el: AXUIElement) -> Bool {
+        var node: AXUIElement? = el
+        for _ in 0..<4 {
+            guard let n = node else { return false }
+            var names: CFArray?
+            AXUIElementCopyActionNames(n, &names)
+            if (names as? [String])?.contains(kAXPressAction) == true,
+               AXUIElementPerformAction(n, kAXPressAction as CFString) == .success { return true }
+            node = parent(n)
+        }
+        return false
+    }
+
+    private func click(_ el: AXUIElement) -> Bool {
+        guard let pos: AXValue = attr(el, kAXPositionAttribute), let size: AXValue = attr(el, kAXSizeAttribute) else { return false }
+        var p = CGPoint.zero, s = CGSize.zero
+        AXValueGetValue(pos, .cgPoint, &p)
+        AXValueGetValue(size, .cgSize, &s)
+        guard s.width > 0, s.height > 0 else { return false }
+        let center = CGPoint(x: p.x + s.width / 2, y: p.y + s.height / 2)
+        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+            CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: center, mouseButton: .left)?.post(tap: .cghidEventTap)
+        }
+        return true
     }
 
     /// Há lista/menu/pergunta aberta no foco? Decide joystick = setas (true) ou rolagem (false).

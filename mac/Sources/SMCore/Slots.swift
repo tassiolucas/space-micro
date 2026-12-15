@@ -7,6 +7,8 @@ public enum AgentStatus: String, Codable, Sendable {
     case done       // terminou e você ainda não olhou
     case seen       // terminou e você já focou a conversa
     case error      // terminou com erro
+    case question   // o agente pediu uma resposta (ferramenta AskQuestion)
+    case planReady  // o agente terminou um plano que espera a execução (Build)
 }
 
 public struct Slot: Codable, Equatable, Sendable {
@@ -34,15 +36,17 @@ public struct HookEvent: Equatable, Sendable {
     public var event: String               // beforeSubmitPrompt, stop, afterAgentResponse, ...
     public var conversationID: String?
     public var status: String?             // em "stop": completed | aborted | error
-    public init(event: String, conversationID: String?, status: String?) {
-        self.event = event; self.conversationID = conversationID; self.status = status
+    public var toolName: String?           // em preToolUse/postToolUse
+    public init(event: String, conversationID: String?, status: String?, toolName: String? = nil) {
+        self.event = event; self.conversationID = conversationID; self.status = status; self.toolName = toolName
     }
     /// Aceita {"type":"hook","event":"stop","data":{...payload do Cursor...}}
     public static func parse(_ obj: [String: Any]) -> HookEvent? {
         guard let event = obj["event"] as? String else { return nil }
         let data = obj["data"] as? [String: Any] ?? [:]
         let conv = (data["conversation_id"] as? String) ?? (data["conversationId"] as? String)
-        return HookEvent(event: event, conversationID: conv, status: data["status"] as? String)
+        return HookEvent(event: event, conversationID: conv, status: data["status"] as? String,
+                         toolName: data["tool_name"] as? String)
     }
 }
 
@@ -53,6 +57,8 @@ public struct SlotManager: Codable, Equatable, Sendable {
     /// Format of slots.json. 1 = keyed by tab title (old), 2 = keyed by conversation id.
     public static let formatVersion = 2
     public static let slotCount = 6
+    /// Cursor's tool that asks the user a question; the agent waits for the answer (yellow light).
+    public static let questionTool = "AskQuestion"
 
     public private(set) var slots: [Slot] = Array(repeating: Slot(), count: SlotManager.slotCount)
     /// Último slot que o usuário focou ou vinculou pelo teclado.
@@ -163,6 +169,56 @@ public struct SlotManager: Codable, Equatable, Sendable {
         return slots != before
     }
 
+    @discardableResult
+    public mutating func applyPendingQuestions(_ pendingIDs: Set<String>) -> Bool {
+        let before = slots
+        for i in slots.indices where slots[i].status != .unbound {
+            guard let id = slots[i].conversationID else { continue }
+            if pendingIDs.contains(id) {
+                if slots[i].status != .question {
+                    slots[i].status = .question
+                    slots[i].updatedAt = Date()
+                }
+            } else if slots[i].status == .question {
+                slots[i].status = .running
+                slots[i].updatedAt = Date()
+            }
+        }
+        return slots != before
+    }
+
+    /// Safety net for a missing `stop` hook: Cursor says the conversation completed and no hook
+    /// touched the slot for `quietSeconds`, so the blue light ends as green.
+    @discardableResult
+    public mutating func applyCompleted(_ completedIDs: Set<String>, focusedID: String?, now: Date = Date(), quietSeconds: TimeInterval = 30) -> Bool {
+        let before = slots
+        for i in slots.indices where slots[i].status == .running {
+            guard let id = slots[i].conversationID, completedIDs.contains(id),
+                  now.timeIntervalSince(slots[i].updatedAt) > quietSeconds else { continue }
+            slots[i].status = focusedID == id ? .seen : .done
+            slots[i].updatedAt = now
+        }
+        return slots != before
+    }
+
+    @discardableResult
+    public mutating func applyPlansReady(_ readyIDs: Set<String>) -> Bool {
+        let before = slots
+        for i in slots.indices where slots[i].status != .unbound {
+            guard let id = slots[i].conversationID else { continue }
+            let status = slots[i].status
+            if readyIDs.contains(id) {
+                guard status != .running, status != .question, status != .planReady else { continue }
+                slots[i].status = .planReady
+                slots[i].updatedAt = Date()
+            } else if status == .planReady {
+                slots[i].status = .idle
+                slots[i].updatedAt = Date()
+            }
+        }
+        return slots != before
+    }
+
     /// Aplica um evento de hook. `focusedID` é a conversa em foco no Cursor naquele momento
     /// (nil se o Cursor não está em primeiro plano): terminar nela vira "visto" em vez de "terminou".
     @discardableResult
@@ -171,6 +227,8 @@ public struct SlotManager: Codable, Equatable, Sendable {
               let i = slots.indices.first(where: { slots[$0].status != .unbound && slots[$0].conversationID == conv })
         else { return nil }
         switch hook.event {
+        case "preToolUse" where hook.toolName == SlotManager.questionTool:
+            slots[i].status = .question
         case "beforeSubmitPrompt", "sessionStart", "preToolUse", "postToolUse", "afterAgentThought", "afterFileEdit":
             slots[i].status = .running
         case "stop":
@@ -189,16 +247,19 @@ public struct SlotManager: Codable, Equatable, Sendable {
     }
 
     /// Cores dos 6 LEDs de agente.
-    public func lights() -> [LightSpec] {
+    public func lights(colors: AgentStatusColors = .default) -> [LightSpec] {
         slots.enumerated().map { i, s in
             let focused = activeSlot == i
+            guard let rgb = colors[s.status] else { return .off }
             switch s.status {
             case .unbound: return .off
-            case .idle: return LightSpec(rgb: 0xFFFFFF, brightness: focused ? 0.18 : 0.06)
-            case .running: return LightSpec(rgb: 0x3B82F6, brightness: 0.35, effect: 4, speed: 0.6)
-            case .done: return LightSpec(rgb: 0x22C55E, brightness: 0.45, effect: 4, speed: 0.9)
-            case .seen: return LightSpec(rgb: 0x22C55E, brightness: focused ? 0.25 : 0.08)
-            case .error: return LightSpec(rgb: 0xEF4444, brightness: 0.45, effect: 4, speed: 0.9)
+            case .idle: return LightSpec(rgb: rgb, brightness: focused ? 0.6 : 0.35)
+            case .running: return LightSpec(rgb: rgb, brightness: 0.9, effect: 4, speed: 0.6)
+            case .question: return LightSpec(rgb: rgb, brightness: 1.0, effect: 4, speed: 0.45)
+            case .planReady: return LightSpec(rgb: rgb, brightness: 1.0)
+            case .done: return LightSpec(rgb: rgb, brightness: 0.9, effect: 4, speed: 0.08)
+            case .seen: return LightSpec(rgb: rgb, brightness: focused ? 0.75 : 0.4)
+            case .error: return LightSpec(rgb: rgb, brightness: 1.0, effect: 4, speed: 0.9)
             }
         }
     }

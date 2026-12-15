@@ -68,7 +68,7 @@ enum KeySynth {
             NSLog("[SM] atalho inválido ou tecla não encontrada no layout: \(text)")
             return false
         }
-        let src = CGEventSource(stateID: .hidSystemState)
+        let src = CGEventSource(stateID: .privateState)
         let f = flags(s.modifiers)
         for down in [true, false] {
             let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)
@@ -79,14 +79,32 @@ enum KeySynth {
     }
 
     static func type(_ text: String) {
-        let src = CGEventSource(stateID: .hidSystemState)
-        for ch in text {
-            let units = Array(String(ch).utf16)
-            for down in [true, false] {
-                let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down)
-                e?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                e?.post(tap: .cghidEventTap)
+        let src = CGEventSource(stateID: .privateState)
+        for ch in text.lowercased() {
+            let key = ch == " " ? "space" : String(ch)
+            if let code = keyCode(for: key) {
+                post(code, via: src)
+            } else {
+                postUnicode(String(ch), via: src)
             }
+        }
+    }
+
+    private static func post(_ code: CGKeyCode, via src: CGEventSource?) {
+        for down in [true, false] {
+            let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)
+            e?.flags = []
+            e?.post(tap: .cghidEventTap)
+        }
+    }
+
+    private static func postUnicode(_ text: String, via src: CGEventSource?) {
+        let units = Array(text.utf16)
+        for down in [true, false] {
+            let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down)
+            e?.flags = []
+            e?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+            e?.post(tap: .cghidEventTap)
         }
     }
 
