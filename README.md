@@ -140,11 +140,11 @@ Pelo app: **Diagnóstico > Instalar extensão**. Equivalente manual:
 ```bash
 /Applications/Cursor.app/Contents/Resources/app/bin/cursor --install-extension cursor-extension/space-micro-bridge.vsix --force
 ```
-Depois **recarregue a janela do Cursor** (Command Palette > "Developer: Reload Window"). A extensão (`tassiolucas.space-micro-bridge`, **versão 0.2.0**) liga-se ao `bridge.sock` do app e tenta de novo a cada 3 s.
+Depois **recarregue a janela do Cursor** (Command Palette > "Developer: Reload Window"). A extensão (`tassiolucas.space-micro-bridge`, **versão 0.3.0**) liga-se ao `bridge.sock` do app e tenta de novo a cada 3 s.
 
 **Como verificar:**
 - A barra de status do Cursor (canto direito) mostra `$(keyboard) SM` quando conectada e `$(debug-disconnect) SM` quando o app não foi achado; clicar tenta reconectar.
-- A versão está em Extensions > "Space Micro Bridge" (deve ser 0.2.0; a 0.1.0 não conhece `cycleN` e o esforço cai no caminho de teclas).
+- A versão está em Extensions > "Space Micro Bridge" (deve ser 0.3.0; a 0.1.0 não conhece `cycleN` e o esforço cai no caminho de teclas; antes da 0.3.0, ⚡ e ✎ abrem e fecham o chat na janela clássica).
 - No app: **Diagnóstico > Qual conversa está em foco?** inclui a linha `Extensão ponte: conectada`.
 - Log da extensão: Output do Cursor, canal **Space Micro**.
 
@@ -209,7 +209,7 @@ Remova também as entradas `ctrl+alt+shift+e/m/b/p` do `keybindings.json` do Cur
 - [ ] App copiado para `~/Applications` e aberto (ícone na barra de menus)
 - [ ] Acessibilidade e Monitoramento de Entrada concedidos
 - [ ] Hooks instalados (7 entradas em `~/.cursor/hooks.json`)
-- [ ] Extensão 0.2.0 instalada, janela do Cursor recarregada, status bar `SM` conectado
+- [ ] Extensão 0.3.0 instalada, janela do Cursor recarregada, status bar `SM` conectado
 - [ ] 8 atalhos `ctrl+alt+shift+e/m/b/p` no `keybindings.json` sem apagar os existentes
 - [ ] Teclado conectado (USB ou Bluetooth); teste de [Uso](#uso) (knob, ⚡/modo, tecla de agente)
 

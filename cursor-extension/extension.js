@@ -8,6 +8,10 @@
 //                 decided from the registered command list (no command is run to probe it), so exactly
 //                 `count` executions happen. Past `ttlMs` after arrival the request is dropped (the app
 //                 has given up on it and would re-plan: running it late would press twice).
+//               {"type":"classicCycleMode","id":4} / {"type":"classicFocusChat","id":5}
+//                 chat commands for the classic editor window that never toggle the chat panel (in that
+//                 window composerMode.* and Cmd+L both close an already focused panel). In the Agents
+//                 window the reply is {"ok":true,"handled":false} and the app uses its usual path.
 //   ext -> app: {"type":"hello","client":"cursor-extension",...}
 //               {"type":"result","id":1,"ok":true}
 //               {"type":"result","id":3,"ok":true,"done":3,"requested":3,"command":"...","elapsedMs":41}
@@ -17,8 +21,8 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 
-const VERSION = '0.2.1';
-const CAPABILITIES = ['cycleN'];
+const VERSION = '0.3.0';
+const CAPABILITIES = ['cycleN', 'classicWindow'];
 const SOCK = path.join(os.homedir(), 'Library', 'Application Support', 'SpaceMicro', 'bridge.sock');
 let socket = null;
 let retry = null;
@@ -98,6 +102,35 @@ async function knownCommands() {
   return commandCache;
 }
 
+// Only the Agents window registers `glass.*` actions (its own bundle); the classic window does not.
+const AGENTS_WINDOW_MARKER = 'glass.cycleMode';
+const FOCUS_CHAT = 'composer.focusComposer';   // opens/focuses the chat, never closes it
+const CYCLE_MODE = 'composer.openModeMenu';    // despite the name: cycles to the next offered mode
+const FOCUS_SETTLE_MS = 60;
+
+async function isClassicWindow() {
+  return !(await knownCommands()).has(AGENTS_WINDOW_MARKER);
+}
+
+/** Runs the classic-window chat command for `msg.type`; replies `handled:false` in the Agents window. */
+async function classicChat(msg) {
+  if (!(await isClassicWindow())) {
+    send({ type: 'result', id: msg.id, ok: true, handled: false });
+    return;
+  }
+  try {
+    await vscode.commands.executeCommand(FOCUS_CHAT);
+    if (msg.type === 'classicCycleMode') {
+      await sleep(FOCUS_SETTLE_MS);
+      await vscode.commands.executeCommand(CYCLE_MODE);
+    }
+    send({ type: 'result', id: msg.id, ok: true, handled: true });
+  } catch (e) {
+    log(`${msg.type} falhou: ${e && e.message}`);
+    send({ type: 'result', id: msg.id, ok: false, handled: true, error: String(e && e.message || e) });
+  }
+}
+
 async function handle(msg) {
   if (msg.type === 'exec') {
     try {
@@ -122,6 +155,8 @@ async function handle(msg) {
       log(`execFirst ${target} falhou: ${e && e.message}`);
       send({ type: 'result', id: msg.id, ok: false, error: String(e && e.message || e) });
     }
+  } else if (msg.type === 'classicCycleMode' || msg.type === 'classicFocusChat') {
+    cycleChain = cycleChain.then(() => classicChat(msg)).catch(e => log(`classicChat erro: ${e && e.message}`));
   } else if (msg.type === 'cycleN') {
     const receivedAt = Date.now();
     cycleChain = cycleChain.then(() => cycleN(msg, receivedAt)).catch(e => log(`cycleN erro: ${e && e.message}`));
@@ -197,5 +232,5 @@ function deactivate() { disposed = true; if (socket) socket.destroy(); }
 module.exports = {
   activate,
   deactivate,
-  _test: { cycleN, firstAvailable, setSink: fn => { sink = fn; }, resetCache: () => { commandCache = null; } },
+  _test: { cycleN, classicChat, firstAvailable, setSink: fn => { sink = fn; }, resetCache: () => { commandCache = null; } },
 };

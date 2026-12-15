@@ -545,6 +545,8 @@ final class AppModel: ObservableObject {
                 guard let self, self.canAct, let action = self.config.action(for: command) else { return }
                 self.run(action)
             }
+        case .writeChat:
+            withIDE { [weak self] in self?.focusChat() }
         case .closeOrEscape:
             withIDE { [weak self] in self?.closeOrEscape() }
         case .enterOrAddToChat:
@@ -952,6 +954,27 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// ✎: only focuses the chat input. Cmd+L toggles the panel in the classic window, so the bridge
+    /// (when it is in that window) focuses the chat with a command that never closes it.
+    private func focusChat() {
+        guard canAct else { return }
+        let fallback = { [weak self] in
+            guard let self, let action = self.config.action(for: .writeChat) else { return }
+            self.run(action)
+        }
+        guard drivesCursor, bridge.supportsClassicWindow else { fallback(); return }
+        bridge.classicWindow("classicFocusChat") { [weak self] handled, ok in
+            guard let self else { return }
+            switch ClassicWindowBridge.outcome(handled: handled, ok: ok) {
+            case .done: break
+            case .failed:
+                self.note("Não consegui focar o chat na janela clássica")
+                self.beep(400, 80)
+            case .useDefaultPath: fallback()
+            }
+        }
+    }
+
     private func enterOrAddToChat() {
         guard canAct, canSendKeys else { return }
         if drivesCursor, accessibilityOK, ax.hasSelectedText() {
@@ -965,6 +988,23 @@ final class AppModel: ObservableObject {
         let previous = currentMode
         let next = CursorMode.next(after: currentMode?.id)
         modeGuard.setLocal(nil, now: now())
+        if bridge.supportsClassicWindow {
+            bridge.classicWindow("classicCycleMode") { [weak self] handled, ok in
+                guard let self else { return }
+                switch ClassicWindowBridge.outcome(handled: handled, ok: ok) {
+                case .done: self.scheduleModeRefresh(changedFrom: previous)
+                case .failed:
+                    self.note("Não consegui trocar o modo na janela clássica")
+                    self.beep(400, 80)
+                case .useDefaultPath: self.stepModeDefault(previous: previous, next: next)
+                }
+            }
+        } else {
+            stepModeDefault(previous: previous, next: next)
+        }
+    }
+
+    private func stepModeDefault(previous: CursorMode?, next: CursorMode) {
         if bridge.extensionConnected, !next.commands.isEmpty {
             bridge.executeFirst(commands: next.commands) { [weak self] ok, _ in
                 guard let self else { return }

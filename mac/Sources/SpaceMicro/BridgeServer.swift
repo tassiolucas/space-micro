@@ -28,6 +28,7 @@ final class BridgeServer {
     var extensionVersion: String { clients.values.first { $0.isExtension }?.version ?? "" }
 
     /// The connected extension can run `cycleN` (extension 0.2.0 or newer; older ones ignore it).
+    var supportsClassicWindow: Bool { clients.values.contains { $0.isExtension && $0.capabilities.contains(ClassicWindowBridge.capability) } }
     var supportsCycleN: Bool { clients.values.contains { $0.isExtension && $0.capabilities.contains("cycleN") } }
 
     func start(path: String) throws {
@@ -156,6 +157,14 @@ final class BridgeServer {
             completion(CycleReply(done: reply["done"] as? Int ?? 0, error: reply["error"] as? String,
                                   command: reply["command"] as? String, latencyMs: elapsedMs()))
         } fail: { completion(CycleReply(done: 0, error: "extensão ponte não conectada", command: nil, latencyMs: 0)) }
+    }
+
+    /// Classic-window chat commands that never toggle the panel (`cycleMode`, `focusChat`).
+    /// `handled` is false when the extension is in the Agents window.
+    func classicWindow(_ type: String, completion: @escaping (_ handled: Bool, _ ok: Bool) -> Void) {
+        request(["type": type]) { reply in
+            completion(reply["handled"] as? Bool ?? false, reply["ok"] as? Bool ?? false)
+        } fail: { completion(false, false) }
     }
 
     func closeActiveEditor(completion: @escaping (Bool) -> Void) {
