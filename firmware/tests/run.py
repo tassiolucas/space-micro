@@ -24,3 +24,7 @@ with tempfile.TemporaryDirectory(prefix="ai-micro-basic-test-") as tmp:
     subprocess.run([args.compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(root / "main"), "-I", str(cjson),
                     str(root / "tests/sm_test.cpp"), str(root / "main/app/sm_protocol.cpp"), str(cjson / "cJSON.c"), "-o", str(sm)], check=True)
     subprocess.run([str(sm)], check=True)
+    keymap = Path(tmp) / ("keymap.exe" if os.name == "nt" else "keymap")
+    subprocess.run([args.compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(root / "main"),
+                    str(root / "tests/keymap_test.cpp"), str(root / "main/app/agent_keymap.cpp"), "-o", str(keymap)], check=True)
+    subprocess.run([str(keymap)], check=True)

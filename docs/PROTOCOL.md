@@ -25,7 +25,7 @@ Mensagens com `id` recebem `{"id":…,"result":…}` ou `{"id":…,"error":{"cod
 
 | `t` | Campos | Observação |
 |---|---|---|
-| `key` | `i` 0..12, `d` 1/0 | 0–5 = agentes (AG00..AG05), 6–12 = ⚡ ✓ ⊗ ↗ 🎤 ✎ ☺ |
+| `key` | `i` 0..12, `d` 1/0 | 0–5 = agentes (AG00..AG05), 6–12 = ⚡ ✓ ⊗ ↗ 🎤 ✎ ↵ |
 | `enc` | `v` ±1 | positivo = horário |
 | `knob` | `d` | clique do knob |
 | `joy` | `dir` up/down/left/right/center, `d` | 4 direções digitais |

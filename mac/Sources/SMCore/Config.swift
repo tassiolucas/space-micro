@@ -55,7 +55,7 @@ public struct CommandKey: Codable, Equatable, Sendable {
 
 public struct SMConfig: Codable, Equatable, Sendable {
     public var version = 1
-    /// ACT06...ACT12, em ordem: ⚡ ✓ ⊗ ↗ 🎤 ✎ ☺
+    /// ACT06...ACT12, em ordem: ⚡ ✓ ⊗ ↗ 🎤 ✎ ↵
     public var commandKeys: [CommandKey]
     public var models: [ModelPreset]
     /// Abre o seletor de modelos do Cursor; depois o app digita `search` e Enter.
@@ -84,7 +84,7 @@ public struct SMConfig: Codable, Equatable, Sendable {
             CommandKey("↗ Modo do agente", .shortcut("shift+tab")),
             CommandKey("🎤 Voz", .none),
             CommandKey("✎ Focar chat", .shortcut("cmd+l")),
-            CommandKey("☺ Parar / Esc", .shortcut("esc")),
+            CommandKey("↵ Enter", .shortcut("return")),
         ],
         // Ajuste a lista aos modelos que aparecem no SEU Cursor (o texto é buscado no seletor).
         models: [

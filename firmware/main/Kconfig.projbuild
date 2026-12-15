@@ -18,6 +18,6 @@ config SM_FALLBACK_KEYBOARD
     default y
     help
         Modo plug and play: sem o app, as teclas viram atalhos do Cursor
-        (ver main/app/fallback_keymap.hpp).
+        (ver main/app/fallback_keymap.hpp e agent_keymap.hpp).
 
 endmenu

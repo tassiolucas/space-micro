@@ -1,35 +1,59 @@
 // SPDX-License-Identifier: MIT
-// Shortcuts sent while the Mac app is NOT connected (plug and play mode).
+// Static key map used while the Mac app is NOT connected (plug and play mode), per host OS.
 // These are HID usages (table 0x07), not ASCII. Modifiers are the bits of report byte 0.
+// Shortcuts were read from Cursor 3.34 (agent mode). Behaviour that depends on state or time
+// (model picker, reasoning mode, touch modes) lives in agent_keymap.hpp.
 #pragma once
 #include <array>
 #include <cstdint>
 namespace sm {
-enum Mod : uint8_t { Ctrl = 0x01, Shift = 0x02, Opt = 0x04, Cmd = 0x08 };
-struct Chord { uint8_t mod = 0, key = 0; };
+enum Mod : uint8_t { Ctrl = 0x01, Shift = 0x02, Opt = 0x04, Cmd = 0x08 };  // Opt = Alt on Windows
+struct Chord {
+    uint8_t mod = 0, key = 0;
+    constexpr bool empty() const { return !mod && !key; }
+    constexpr bool operator==(const Chord& o) const { return mod == o.mod && key == o.key; }
+};
+enum class HostOs : uint8_t { Mac = 0, Windows = 1 };
+inline constexpr HostOs default_host_os = HostOs::Mac;
+inline constexpr HostOs other(HostOs os) { return os == HostOs::Mac ? HostOs::Windows : HostOs::Mac; }
+// "Mod" of the docs: Cmd on Mac, Ctrl on Windows.
+inline constexpr uint8_t primary_mod(HostOs os) { return os == HostOs::Mac ? Cmd : Ctrl; }
 namespace usage {
-inline constexpr uint8_t A = 0x04, L = 0x0F, T = 0x17, N1 = 0x1E;
-inline constexpr uint8_t Enter = 0x28, Esc = 0x29, Backspace = 0x2A, Tab = 0x2B, Slash = 0x38;
+inline constexpr uint8_t A = 0x04, L = 0x0F, S = 0x16, N1 = 0x1E;
+inline constexpr uint8_t Enter = 0x28, Esc = 0x29, Backspace = 0x2A, Tab = 0x2B, Space = 0x2C, Slash = 0x38;
 inline constexpr uint8_t Right = 0x4F, Left = 0x50, Down = 0x51, Up = 0x52;
 }
-// Order = aim::key_ids: AG00..AG05 (6 agent keys), ACT06..ACT12.
-// AG: Ctrl+Opt+Cmd+1..6 are unused chords; bind them in Cursor's keybindings.json
-// (see cursor/keybindings.fallback.json) to use the keyboard without the app.
-inline constexpr std::array<Chord, 13> key_chords = {{
-    {Ctrl | Opt | Cmd, usage::N1 + 0}, {Ctrl | Opt | Cmd, usage::N1 + 1}, {Ctrl | Opt | Cmd, usage::N1 + 2},
-    {Ctrl | Opt | Cmd, usage::N1 + 3}, {Ctrl | Opt | Cmd, usage::N1 + 4}, {Ctrl | Opt | Cmd, usage::N1 + 5},
-    {Cmd, usage::T},              // ACT06 ⚡  new chat tab
-    {Cmd, usage::Enter},          // ACT07 ✓  accept all
-    {Cmd, usage::Backspace},      // ACT08 ⊗  reject all
-    {Shift, usage::Tab},          // ACT09 ↗  toggle agent mode
-    {0, 0},                       // ACT10 🎤 (no shortcut in plug and play mode)
-    {Cmd, usage::L},              // ACT11 ✎  focus the chat input
-    {0, usage::Esc},              // ACT12 ☺  Esc
-}};
-inline constexpr Chord encoder_cw = {Cmd, usage::Slash};          // next model
-inline constexpr Chord encoder_ccw = {Cmd | Shift, usage::Slash};  // previous model (if bound)
-inline constexpr Chord encoder_press = {0, usage::Enter};
-inline constexpr Chord encoder_chord(int clockwise_steps) { return clockwise_steps > 0 ? encoder_cw : encoder_ccw; }
+// Key indices = aim::key_ids order: AG00..AG05 (agent keys), ACT06..ACT12.
+inline constexpr unsigned kAct06 = 6, kAct12 = 12, kKeyCount = 13;
+// AG00..AG05: Mac Ctrl+Opt+Cmd+1..6, Windows Ctrl+Alt+Shift+1..6 (never Win-key combos).
+// Bind them in Cursor's keybindings.json (see cursor/keybindings.fallback.json).
+inline constexpr Chord agent_chord(HostOs os, unsigned n) {
+    return {uint8_t(os == HostOs::Mac ? (Ctrl | Opt | Cmd) : (Ctrl | Opt | Shift)), uint8_t(usage::N1 + n)};
+}
+// ACT06 (lightning) sends nothing itself: it arms reasoning mode (agent_keymap.hpp).
+inline constexpr Chord key_chord(HostOs os, unsigned index) {
+    const uint8_t m = primary_mod(os);
+    switch (index) {
+        case 0: case 1: case 2: case 3: case 4: case 5: return agent_chord(os, index);
+        case 7: return {m, usage::Enter};                       // ACT07 check: accept
+        case 8: return {m, usage::Backspace};                   // ACT08 cross: reject
+        case 9: return {uint8_t(m | Shift), usage::S};          // ACT09 arrow: new side chat
+        case 10: return {uint8_t(m | Shift), usage::Space};     // ACT10 mic: voice
+        case 11: return {m, usage::L};                          // ACT11 pencil: focus chat input
+        case 12: return {0, usage::Enter};                      // ACT12 (Enter key)
+        default: return {};
+    }
+}
+inline constexpr Chord model_picker(HostOs os) { return {primary_mod(os), usage::Slash}; }
+inline constexpr Chord focus_chat(HostOs os) { return {primary_mod(os), usage::L}; }
+inline constexpr Chord cycle_mode = {Shift, usage::Tab};       // touch + knob: cycle agent modes
+inline constexpr Chord pick_next = {0, usage::Down};           // knob clockwise in the picker
+inline constexpr Chord pick_previous = {0, usage::Up};         // knob counter-clockwise
+inline constexpr Chord confirm = {0, usage::Enter};            // knob click, ACT12, picker auto-confirm
+// Reasoning mode: cycle-parameter chord.
+inline constexpr Chord cycle_parameter(HostOs os) {
+    return os == HostOs::Mac ? Chord{uint8_t(Cmd | Shift), usage::Slash} : Chord{uint8_t(Ctrl | Opt), usage::Slash};
+}
 // Direction: Center, Right, Up, Left, Down
 inline constexpr std::array<uint8_t, 5> joystick_keys = {0, usage::Right, usage::Up, usage::Left, usage::Down};
 }

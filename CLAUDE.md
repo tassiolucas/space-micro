@@ -14,8 +14,8 @@ Responda em **português (Brasil)**. O dono é o Tássio, dev Android/iOS. Ele q
 
 1. Arquitetura: **firmware próprio + app Swift nativo na barra de menus + hooks do Cursor + extensão ponte**.
 2. **6 teclas de agente** (fileira de cima, AG00–AG05): **toque longo** vincula a tecla à aba de chat em foco (toque longo de novo na mesma aba desvincula); **toque curto** foca a aba; o LED mostra o status vindo dos hooks.
-3. **Knob girando** percorre uma lista de modelos (o Cursor não tem um "effort"). O anel de LEDs mostra o nível, e o modelo é aplicado quando o usuário para de girar. **Clique do knob = Enter/confirmar.**
-4. **Joystick automático**: com lista/menu/pergunta aberta = setas; senão cima/baixo rola o chat. Segurar o touch força setas. O joystick não tem clique.
+3. **Knob girando** controla o **seletor de modelo do Cursor** (sem app: Mod+/ e setas, Enter automático após ~1 s; clique = Enter). **⚡ + knob** = modo raciocínio (cicla o parâmetro); **touch + knob** = modos do agente (Mod+L, depois Shift+Tab); **↗** = novo chat lateral (Mod+Shift+S). O sistema do host (Mac/Windows) é um ajuste guardado: touch + ↵ (ACT12) alterna. A lista de modelos com anel de LEDs é só do modo ligado ao app.
+4. **Joystick**: setas sem o app. Com o app: automático (lista/menu/pergunta aberta = setas; senão cima/baixo rola o chat); segurar o touch força setas. O joystick não tem clique. Touch segurado ≥ 3 s **sem outra entrada** apaga o bond BLE.
 5. Identidade USB/BLE própria `303A:8362` "Space Micro", para o ChatGPT Desktop não disputar o aparelho. A flag `--compat-codex` volta para `303A:8360`.
 
 ## Regras de segurança da flash

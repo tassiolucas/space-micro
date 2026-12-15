@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 // Host tests for the sm.* protocol and the knob direction (no hardware).
-#include "app/fallback_keymap.hpp"
 #include "app/sm_protocol.hpp"
 #include "board/input_logic.hpp"
 #include <cassert>
@@ -10,13 +9,12 @@ using sm::SmProtocol;
 static bool has(const std::string& s, const char* part) { return s.find(part) != std::string::npos; }
 
 // Feeds one detent of (A<<1)|B samples and checks both consumers of the decoded value.
-static void check_knob(const uint8_t (&samples)[4], const char* app_event, sm::Chord fallback) {
+static void check_knob(const uint8_t (&samples)[4], const char* app_event, int expected_rotation) {
     aim::Encoder encoder;
     int rotation = 0;
     for (auto sample : samples) rotation += encoder.update(sample);
     assert(SmProtocol::encoder(rotation) == app_event);
-    const auto chord = sm::encoder_chord(rotation);
-    assert(chord.mod == fallback.mod && chord.key == fallback.key);
+    assert(rotation == expected_rotation);
 }
 int main() {
     aim::Lights lights{};
@@ -52,7 +50,7 @@ int main() {
     assert(SmProtocol::key(3, true) == R"({"method":"sm.in","params":{"t":"key","i":3,"d":1}})");
     assert(SmProtocol::encoder(-1) == R"({"method":"sm.in","params":{"t":"enc","v":-1}})");
     assert(SmProtocol::joystick("up", true) == R"({"method":"sm.in","params":{"t":"joy","dir":"up","d":1}})");
-    check_knob({1, 0, 2, 3}, R"({"method":"sm.in","params":{"t":"enc","v":1}})", sm::encoder_cw);
-    check_knob({2, 0, 1, 3}, R"({"method":"sm.in","params":{"t":"enc","v":-1}})", sm::encoder_ccw);
+    check_knob({1, 0, 2, 3}, R"({"method":"sm.in","params":{"t":"enc","v":1}})", +1);
+    check_knob({2, 0, 1, 3}, R"({"method":"sm.in","params":{"t":"enc","v":-1}})", -1);
     std::puts("sm_test OK");
 }

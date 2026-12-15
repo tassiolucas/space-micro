@@ -8,7 +8,25 @@ Firmware próprio + app de barra de menus do macOS para usar o **AI Micro** (clo
 | Knob (girar) | Percorre a sua lista de modelos (do mais leve ao mais pesado). O anel de LEDs da base mostra o nível. Aplica no Cursor quando você para de girar. |
 | Knob (clicar) | Confirmar / Enter. |
 | Joystick | **Automático**: com lista/menu/pergunta aberta = setas; senão cima/baixo rola a conversa. Segure o **touch** para forçar setas. |
-| ⚡ ✓ ⊗ ↗ 🎤 ✎ ☺ | Ações configuráveis (padrão: nova aba de chat, aceitar tudo, rejeitar tudo, alternar modo, —, focar chat, Esc). |
+| ⚡ ✓ ⊗ ↗ 🎤 ✎ ↵ | Ações configuráveis (padrão: nova aba de chat, aceitar tudo, rejeitar tudo, alternar modo, —, focar chat, Enter). |
+
+### Sem o app (plug and play, Cursor 3.34 modo agente)
+
+Sem o app aberto o teclado é um HID comum. **Mod** = Cmd no Mac, Ctrl no Windows. O sistema do computador é uma configuração do teclado (padrão **Mac**, guardada na NVS): **segure o touch e aperte ↵ (ACT12)** para alternar. Nada é enviado ao computador; o anel pisca ~1 s (branco = Mac, azul = Windows).
+
+| Controle | Envia |
+|---|---|
+| ✓ ACT07 / ⊗ ACT08 | Mod+Enter / Mod+Backspace |
+| ↗ ACT09 | Mod+Shift+S (novo chat lateral) |
+| 🎤 ACT10 / ✎ ACT11 | Mod+Shift+Space / Mod+L |
+| ↵ ACT12 e clique do knob | Enter |
+| AG00..AG05 | Mac: Ctrl+Opt+Cmd+1..6. Windows: Ctrl+Alt+Shift+1..6 (ver `cursor/keybindings.fallback.json`) |
+| Knob girando | **Seletor de modelo.** O 1º clique manda Mod+/ e, ~250 ms depois, a seta; os seguintes mandam Baixo (horário) / Cima (anti-horário). ~1 s sem girar = Enter automático. Clicar o knob confirma com um único Enter. |
+| ⚡ ACT06 + knob | ⚡ não envia nada: arma o **modo raciocínio** por ~3 s (o LED do ⚡ acende; cada clique do knob renova). Cada clique, em qualquer sentido, manda o atalho de ciclar o parâmetro (Windows Ctrl+Alt+/, Mac Cmd+Shift+/). Clicar o knob ou esperar encerra (o clique não envia nada). |
+| Touch segurado + knob | 1º clique: Mod+L; depois (~250 ms) e a cada clique: Shift+Tab (cicla os modos do agente). |
+| Joystick | Setas |
+
+Segurar o touch por 3 s **sem usar mais nada** apaga o pareamento Bluetooth.
 
 **Sem o app aberto** o teclado continua plug and play: vira um teclado HID comum que manda atalhos do Cursor (ver `firmware/main/app/fallback_keymap.hpp`).
 

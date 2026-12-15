@@ -16,7 +16,7 @@ Fonte: `firmware/main/board/pins.hpp` (do AI Micro Basic). Não use em outras re
 | LEDs indicadores | 40 / 39 / 38 (ativos em nível baixo) |
 | Carregando / cheio | 41 / 42 (ativos em nível baixo) |
 
-| Tecla | AG00 | AG01 | AG02 | AG03 | AG04 | AG05 | ACT06 ⚡ | ACT07 ✓ | ACT08 ⊗ | ACT09 ↗ | ACT10 🎤 | ACT11 ✎ | ACT12 ☺ |
+| Tecla | AG00 | AG01 | AG02 | AG03 | AG04 | AG05 | ACT06 ⚡ | ACT07 ✓ | ACT08 ⊗ | ACT09 ↗ | ACT10 🎤 | ACT11 ✎ | ACT12 ↵ |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | bit 74HC165 | 9 | 15 | 7 | 8 | 11 | 14 | 3 | 4 | 10 | 13 | 6 | 5 | 12 |
 | LED | 20 | 19 | 15 | 16 | 17 | 18 | 14 | 13 | 12 | 11 | 8 | 9 | 10 |

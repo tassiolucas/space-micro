@@ -10,7 +10,8 @@
 #include "transport/transport.hpp"
 #include "protocol/protocol.hpp"
 #include "app/sm_protocol.hpp"
-#include "app/fallback_keymap.hpp"
+#include "app/agent_keymap.hpp"
+#include "app/host_os_store.hpp"
 #include "app/identity.hpp"
 #include "esp_mac.h"
 #include "esp_timer.h"
@@ -75,9 +76,9 @@ void transmit(void*) {
 }
 
 // ---------- Plug and play mode: standard keyboard report (report 1) ----------
-// Sources that can hold a chord: 13 keys, knob, joystick.
-constexpr unsigned kKnobSource = 13, kJoySource = 14, kTapSource = 15, kSources = 16;
-std::array<sm::Chord, kSources> held{};
+// Decisions live in sm::AgentKeymap (pure, host-tested); this part only turns its actions into reports.
+sm::AgentKeymap keymap;
+std::array<sm::Chord, sm::AgentKeymap::kSources> held{};
 void send_keyboard() {
     Tx tx{};
     tx.link = active_link();
@@ -91,34 +92,44 @@ void send_keyboard() {
     tx.json[0] = char(mods);
     if (xQueueSend(tx_queue, &tx, 0) != pdTRUE) ++tx_failed;
 }
-void hold(unsigned source, sm::Chord chord, bool down) {
-    if (!chord.key && !chord.mod) return;
-    held[source] = down ? chord : sm::Chord{};
-    send_keyboard();
-}
-void tap(sm::Chord chord) {
-    hold(kTapSource, chord, true);
-    hold(kTapSource, chord, false);
-}
+void hold(unsigned source, sm::Chord chord) { held[source] = chord; send_keyboard(); }
 void release_all() {
     bool any = false;
-    for (auto& c : held) { any |= c.key || c.mod; c = {}; }
+    for (auto& c : held) { any |= !c.empty(); c = {}; }
     if (any) send_keyboard();
 }
-void fallback(aim::InputEvent e) {
+void apply(const sm::Actions& actions) {
+    using Kind = sm::Action::Kind;
+    for (unsigned i = 0; i < actions.count; ++i) {
+        const auto& a = actions.items[i];
+        switch (a.kind) {
 #if CONFIG_SM_FALLBACK_KEYBOARD
-    switch (e.kind) {
-        case aim::InputKind::Key: hold(unsigned(e.index), sm::key_chords[unsigned(e.index)], e.pressed); break;
-        case aim::InputKind::Encoder: tap(sm::encoder_chord(e.index)); break;
-        case aim::InputKind::EncoderPress: hold(kKnobSource, sm::encoder_press, e.pressed); break;
-        case aim::InputKind::Joystick:
-            hold(kJoySource, {0, sm::joystick_keys[std::min(4, std::max(0, e.index))]}, e.pressed);
-            break;
-        default: break;
-    }
+            case Kind::Down: hold(a.source, a.chord); break;
+            case Kind::Up: hold(a.source, {}); break;
+            case Kind::Tap:
+                hold(sm::AgentKeymap::kTapSource, a.chord);
+                hold(sm::AgentKeymap::kTapSource, {});
+                break;
 #else
-    (void)e;
+            case Kind::Down: case Kind::Up: case Kind::Tap: break;
 #endif
+            case Kind::SaveHostOs: sm::save_host_os(a.os); break;
+            case Kind::EraseBond:
+                if (ble_error == ESP_OK) { aim::ble_forget(); board.tone(1800, 120); }
+                break;
+        }
+    }
+}
+bool to_keymap_input(aim::InputEvent e, sm::Input& in) {
+    using K = sm::Input::Kind;
+    switch (e.kind) {
+        case aim::InputKind::Key: in = {K::Key, e.index, e.pressed}; return true;
+        case aim::InputKind::Encoder: in = {K::Encoder, e.index, true}; return true;
+        case aim::InputKind::EncoderPress: in = {K::KnobPress, 0, e.pressed}; return true;
+        case aim::InputKind::Joystick: in = {K::Joystick, e.index, e.pressed}; return true;
+        case aim::InputKind::Touch: in = {K::Touch, 0, e.pressed}; return true;
+        default: return false;
+    }
 }
 
 // ---------- Linked mode: raw events for the app ----------
@@ -148,17 +159,15 @@ void input(aim::InputEvent e) {
     std::snprintf(log, sizeof(log), "INPUT {\"kind\":%d,\"index\":%d,\"pressed\":%s,\"linked\":%s}", int(e.kind), e.index,
                   e.pressed ? "true" : "false", linked() ? "true" : "false");
     aim::usb_line(log);
-    // A long touch (>=3 s) on the sensor erases the BLE bond, as in the base firmware.
-    static int64_t touch_start = 0;
-    if (e.kind == aim::InputKind::Touch) {
-        if (e.pressed) touch_start = now_ms();
-        else if (touch_start && now_ms() - touch_start >= 3000 && ble_error == ESP_OK) {
-            aim::ble_forget();
-            board.tone(1800, 120);
-        }
+    // The keymap also tracks touch for the BLE bond erase (touch >= 3 s with no other input),
+    // in both modes. While linked, it emits nothing else.
+    sm::Input in{};
+    if (to_keymap_input(e, in)) {
+        sm::Actions actions;
+        keymap.on_input(in, now_ms(), actions);
+        apply(actions);
     }
     if (linked()) forward(e);
-    else fallback(e);
 }
 
 std::string status() {
@@ -208,6 +217,12 @@ void render(int64_t now) {
     } else {
         board.render(base_protocol.lights, now);
     }
+    if (!linked()) {
+        if (keymap.reasoning_armed(now)) board.pixel(aim::command_pixels[0], 0xFFB000, 0.5f);  // ACT06
+        if (keymap.os_flash_active(now))  // Windows = blue, Mac = white, on the base ring
+            for (unsigned i = 0; i < 8; ++i)
+                board.pixel(i, keymap.host_os() == sm::HostOs::Windows ? 0x0078D4 : 0xFFFFFF, 0.3f);
+    }
     const auto& r = sm_protocol.ring;
     if (r.count && now < r.until_ms) {
         // The base (8 LEDs) becomes a meter for the model picked with the knob.
@@ -245,6 +260,7 @@ extern "C" void app_main() {
         d.charging = s.charging;
         return d;
     };
+    keymap.set_host_os(sm::load_host_os());
     ESP_ERROR_CHECK(xTaskCreate(transmit, "sm_tx", 6144, nullptr, 3, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 
     int64_t last_frame = 0, last_status = 0;
@@ -262,9 +278,18 @@ extern "C" void app_main() {
         const bool is_linked = linked();
         if (is_linked != was_linked) {
             was_linked = is_linked;
+            sm::Actions actions;
+            keymap.set_linked(is_linked, actions);  // releases held keys, drops queued taps
+            apply(actions);
             release_all();  // never leave a key stuck when switching modes
             if (!is_linked) { base_protocol.lights = {}; sm_protocol.ring = {}; }
             aim::usb_line(is_linked ? "SM linked" : "SM unlinked (plug and play)");
+        }
+
+        if (!is_linked) {
+            sm::Actions actions;
+            keymap.tick(now, actions);
+            apply(actions);
         }
 
         char line[256];

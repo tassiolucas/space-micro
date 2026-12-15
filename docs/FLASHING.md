@@ -57,4 +57,4 @@ Com o nosso firmware, o caminho de recuperação continua o mesmo: abrir a porta
 
 ## Plug and play sem o app
 
-Sem heartbeat do app, o firmware manda os atalhos de `firmware/main/app/fallback_keymap.hpp`. As 6 teclas de agente mandam `Ctrl+Opt+Cmd+1..6`. Para usá-las sem o app, importe `cursor/keybindings.fallback.json` nos atalhos do Cursor e ajuste os comandos.
+Sem heartbeat do app, o firmware manda os atalhos de `firmware/main/app/fallback_keymap.hpp`. As 6 teclas de agente mandam `Ctrl+Opt+Cmd+1..6` (Mac) ou `Ctrl+Alt+Shift+1..6` (Windows; alterne com touch + ↵). O mapa completo está no README e a lógica em `agent_keymap.hpp`. Para usá-las sem o app, importe `cursor/keybindings.fallback.json` nos atalhos do Cursor e ajuste os comandos.

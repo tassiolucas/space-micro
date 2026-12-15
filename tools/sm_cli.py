@@ -94,7 +94,7 @@ def cmd_list(_):
 
 def cmd_monitor(_):
     dev = open_first()
-    names = ["AG1", "AG2", "AG3", "AG4", "AG5", "AG6", "⚡", "✓", "⊗", "↗", "🎤", "✎", "☺"]
+    names = ["AG1", "AG2", "AG3", "AG4", "AG5", "AG6", "⚡", "✓", "⊗", "↗", "🎤", "✎", "↵"]
     print("Modo app ligado. Mexa no teclado (Ctrl+C para sair).")
     last = 0
     while True:
