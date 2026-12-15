@@ -5,6 +5,7 @@
 #include "cJSON.h"
 #include <cassert>
 #include <cstring>
+#include <initializer_list>
 #include <iostream>
 #include <vector>
 using Packet=std::array<uint8_t,63>;
@@ -23,7 +24,7 @@ int main() {
     auto frames=packets(json);
     for(auto& frame:frames)usb.feed(frame.data(),frame.size(),10,callback);
     assert(complete.size()==1&&complete[0]==json);
-    // 半包分属不同传输时不可拼接。
+    // Half packets coming from different transports must not be joined.
     complete.clear();usb.feed(frames[0].data(),63,20,callback);
     for(size_t i=1;i<frames.size();++i)ble.feed(frames[i].data(),63,20,callback);
     assert(complete.empty());
@@ -51,7 +52,7 @@ int main() {
     assert(protocol.request(R"({"id":3,"method":"v.oai.thstatus","params":[{"id":0,"c":255,"b":0.4,"e":"breath"}]})").find("true")!=std::string::npos);
     assert(protocol.lights.agents[0].rgb==255&&protocol.lights.agents[0].effect==4);
     expect_error(protocol,R"({"id":4,"method":"v.oai.thstatus","params":[{"id":0,"c":1},{"id":7}]})",-32602);
-    assert(protocol.lights.agents[0].rgb==255); // 拒绝整批，不部分应用
+    assert(protocol.lights.agents[0].rgb==255); // the whole batch is rejected, never partially applied
     expect_error(protocol,R"({"id":5,"method":"v.oai.thstatus","params":[{"id":0},{"id":0}]})",-32602);
     expect_error(protocol,R"({"id":6,"method":"v.oai.rgbcfg","params":{"ambient":{"b":2}}})",-32602);
     expect_error(protocol,R"({"id":6,"method":"v.oai.rgbcfg","params":{"a":{}}})",-32602);
@@ -61,7 +62,12 @@ int main() {
     assert(aim::Protocol::radial(aim::angle(aim::Direction::Up),1).find("0.75")!=std::string::npos);
     aim::Debounce key;assert(!key.update(true,0));assert(!key.update(false,5));assert(!key.update(true,10));assert(key.update(true,30));assert(key.stable);
     assert(!key.update(false,35));assert(key.update(false,55));assert(!key.stable);
-    aim::Encoder encoder;int turns=0;for(auto v:{1,0,2,3})turns+=encoder.update(v);assert(std::abs(turns)==1);
+    // Samples are (A<<1)|B from the idle state 3. On Board3, A falls first on a clockwise detent.
+    aim::Encoder encoder;
+    auto turn=[&](std::initializer_list<uint8_t> samples){int sum=0;for(auto v:samples)sum+=encoder.update(v);return sum;};
+    assert(turn({1,0,2,3})==1);   // clockwise
+    assert(turn({2,0,1,3})==-1);  // counter-clockwise
+    assert(turn({1,3})==0);       // bounce back to idle is not a detent
     assert(aim::direction(0,0)==aim::Direction::Center);assert(aim::direction(700,0)==aim::Direction::Right);
     assert(aim::direction(0,-700)==aim::Direction::Down);
     for(size_t a=0;a<aim::key_bits.size();++a)for(size_t b=a+1;b<aim::key_bits.size();++b)assert(aim::key_bits[a]!=aim::key_bits[b]);

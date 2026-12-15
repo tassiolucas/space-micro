@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
-// Projeto Keyboard — firmware para o AI Micro (Board3, ESP32-S3 N16R8).
-// Derivado do AI Micro Basic 0.1.0 (MIT, 虾米实验室); ver LICENSE-AI-MICRO-BASIC.
+// Projeto Keyboard: firmware for the AI Micro (Board3, ESP32-S3 N16R8).
+// Derived from AI Micro Basic 0.1.0 (MIT, Xiami Lab); see LICENSE-AI-MICRO-BASIC.
 //
-// Dois modos:
-//  * LIGADO: o app do Mac manda pk.hello a cada ~1 s. O teclado envia eventos crus
-//    (pk.in) pelo canal vendor e o app decide o que fazer no Cursor; o app manda os LEDs.
-//  * PLUG AND PLAY: sem heartbeat, as teclas viram atalhos HID (app/fallback_keymap.hpp).
+// Two modes:
+//  * LINKED: the Mac app sends pk.hello every ~1 s. The keyboard sends raw events
+//    (pk.in) over the vendor channel, the app decides what to do in Cursor and drives the LEDs.
+//  * PLUG AND PLAY: without a heartbeat, keys become HID shortcuts (app/fallback_keymap.hpp).
 #include "board/board.hpp"
 #include "transport/transport.hpp"
 #include "protocol/protocol.hpp"
@@ -37,7 +37,7 @@ QueueHandle_t rx_queue = nullptr, tx_queue = nullptr;
 std::atomic<unsigned> rx_dropped{0}, tx_failed{0};
 char base_mac[18];
 esp_err_t board_error = ESP_ERR_INVALID_STATE, ble_error = ESP_ERR_INVALID_STATE;
-int64_t linked_until = 0;  // só é tocado no loop principal
+int64_t linked_until = 0;  // only touched by the main loop
 bool was_linked = false;
 
 int64_t now_ms() { return esp_timer_get_time() / 1000; }
@@ -74,8 +74,8 @@ void transmit(void*) {
     }
 }
 
-// ---------- Modo plug and play: relatório de teclado padrão (report 1) ----------
-// Fontes que podem segurar um acorde: 13 teclas, knob, joystick.
+// ---------- Plug and play mode: standard keyboard report (report 1) ----------
+// Sources that can hold a chord: 13 keys, knob, joystick.
 constexpr unsigned kKnobSource = 13, kJoySource = 14, kTapSource = 15, kSources = 16;
 std::array<pk::Chord, kSources> held{};
 void send_keyboard() {
@@ -109,7 +109,7 @@ void fallback(aim::InputEvent e) {
 #if CONFIG_PK_FALLBACK_KEYBOARD
     switch (e.kind) {
         case aim::InputKind::Key: hold(unsigned(e.index), pk::key_chords[unsigned(e.index)], e.pressed); break;
-        case aim::InputKind::Encoder: tap(e.index > 0 ? pk::encoder_ccw : pk::encoder_cw); break;
+        case aim::InputKind::Encoder: tap(pk::encoder_chord(e.index)); break;
         case aim::InputKind::EncoderPress: hold(kKnobSource, pk::encoder_press, e.pressed); break;
         case aim::InputKind::Joystick:
             hold(kJoySource, {0, pk::joystick_keys[std::min(4, std::max(0, e.index))]}, e.pressed);
@@ -121,7 +121,7 @@ void fallback(aim::InputEvent e) {
 #endif
 }
 
-// ---------- Modo ligado: eventos crus para o app ----------
+// ---------- Linked mode: raw events for the app ----------
 const char* direction_name(int d) {
     switch (aim::Direction(d)) {
         case aim::Direction::Right: return "right";
@@ -135,8 +135,7 @@ void forward(aim::InputEvent e) {
     const auto link = active_link();
     switch (e.kind) {
         case aim::InputKind::Key: enqueue(link, pk::PkProtocol::key(unsigned(e.index), e.pressed)); break;
-        // A base emite +1 no sentido anti-horário (ver protocolo Codex "ENC_CC").
-        case aim::InputKind::Encoder: enqueue(link, pk::PkProtocol::encoder(-e.index)); break;
+        case aim::InputKind::Encoder: enqueue(link, pk::PkProtocol::encoder(e.index)); break;
         case aim::InputKind::EncoderPress: enqueue(link, pk::PkProtocol::knob(e.pressed)); break;
         case aim::InputKind::Joystick: enqueue(link, pk::PkProtocol::joystick(direction_name(e.index), e.pressed)); break;
         case aim::InputKind::Touch: enqueue(link, pk::PkProtocol::touch(e.pressed)); break;
@@ -149,7 +148,7 @@ void input(aim::InputEvent e) {
     std::snprintf(log, sizeof(log), "INPUT {\"kind\":%d,\"index\":%d,\"pressed\":%s,\"linked\":%s}", int(e.kind), e.index,
                   e.pressed ? "true" : "false", linked() ? "true" : "false");
     aim::usb_line(log);
-    // Toque longo (>=3 s) no sensor apaga o pareamento BLE, como na base.
+    // A long touch (>=3 s) on the sensor erases the BLE bond, as in the base firmware.
     static int64_t touch_start = 0;
     if (e.kind == aim::InputKind::Touch) {
         if (e.pressed) touch_start = now_ms();
@@ -202,7 +201,7 @@ void handle_message(aim::Link link, const std::string& json, int64_t now) {
 
 void render(int64_t now) {
     if (!linked()) {
-        // Plug and play: anel apagado, teclas de comando em branco fraco = "estou vivo".
+        // Plug and play: ring off, command keys in dim white = "I am alive".
         aim::Lights idle{};
         idle.commands = {0xFFFFFF, 0.04f, 0.5f, 1};
         board.render(idle, now);
@@ -211,7 +210,7 @@ void render(int64_t now) {
     }
     const auto& r = pk_protocol.ring;
     if (r.count && now < r.until_ms) {
-        // Base (8 LEDs) vira um medidor do modelo escolhido no knob.
+        // The base (8 LEDs) becomes a meter for the model picked with the knob.
         const unsigned lit = std::max(1u, (r.level * 8 + r.count / 2) / r.count);
         for (unsigned i = 0; i < 8; ++i) board.pixel(i, r.rgb, i < lit && r.level ? 0.25f : 0.02f);
     }
@@ -226,7 +225,7 @@ extern "C" void app_main() {
     rx_queue = xQueueCreate(64, sizeof(Rx));
     tx_queue = xQueueCreate(16, sizeof(Tx));
     ESP_ERROR_CHECK(rx_queue && tx_queue ? ESP_OK : ESP_ERR_NO_MEM);
-    // USB primeiro: mantém o caminho de recuperação (CDC 1200 baud -> ROM) sempre disponível.
+    // USB first: keeps the recovery path (CDC 1200 baud -> ROM) always available.
     ESP_ERROR_CHECK(aim::usb_begin(receive));
     board_error = board.begin();
     ble_error = aim::ble_begin(receive);
@@ -252,7 +251,7 @@ extern "C" void app_main() {
     while (true) {
         const int64_t now = now_ms();
         if (aim::usb_download_requested()) aim::enter_download_mode();
-        if (ble_error == ESP_OK) aim::ble_enable(!aim::usb_active());  // USB tem prioridade
+        if (ble_error == ESP_OK) aim::ble_enable(!aim::usb_active());  // USB has priority
         if (board_error == ESP_OK) board.poll(now, input);
 
         Rx rx{};
@@ -263,7 +262,7 @@ extern "C" void app_main() {
         const bool is_linked = linked();
         if (is_linked != was_linked) {
             was_linked = is_linked;
-            release_all();  // nunca deixar tecla "presa" ao trocar de modo
+            release_all();  // never leave a key stuck when switching modes
             if (!is_linked) { base_protocol.lights = {}; pk_protocol.ring = {}; }
             aim::usb_line(is_linked ? "PK linked" : "PK unlinked (plug and play)");
         }

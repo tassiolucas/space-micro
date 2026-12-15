@@ -12,7 +12,9 @@ struct Debounce {
         return false;
     }
 };
-// 四相完整周期产生一次事件；跳变两位丢弃该周期。
+// One event per full quadrature cycle; a two-bit jump discards the cycle.
+// update() takes (A<<1)|B and returns +1 for a clockwise detent, -1 for counter-clockwise
+// (seen from above, Board3 wiring) and 0 otherwise. Consumers must not invert this sign.
 struct Encoder {
     uint8_t previous=3; int steps=0;
     int update(uint8_t value) {

@@ -11,6 +11,7 @@
 #include <functional>
 namespace aim {
 enum class InputKind { Key, Encoder, EncoderPress, Joystick, Touch, Power };
+// index: key number, Direction, or for Encoder +1 clockwise / -1 counter-clockwise.
 struct InputEvent { InputKind kind; int index; bool pressed; };
 struct Snapshot {
     uint16_t key_register=0xffff, pressed_mask=0;
