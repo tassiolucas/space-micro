@@ -1,5 +1,5 @@
 #!/bin/bash
-# Gera "Projeto Keyboard.app" em mac/build/. Rode no Mac, dentro da pasta mac/.
+# Gera "Space Micro.app" em mac/build/. Rode no Mac, dentro da pasta mac/.
 #
 # Assinatura: as permissões de Acessibilidade e Monitoramento de Entrada ficam presas à
 # assinatura. Com assinatura ad-hoc ("-"), o macOS pede de novo a cada build.
@@ -10,19 +10,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 CONFIG="${CONFIG:-release}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
-APP="build/Projeto Keyboard.app"
+APP="build/Space Micro.app"
 
-swift build -c "$CONFIG" --product ProjetoKeyboard
-BIN="$(swift build -c "$CONFIG" --show-bin-path)/ProjetoKeyboard"
+swift build -c "$CONFIG" --product SpaceMicro
+BIN="$(swift build -c "$CONFIG" --show-bin-path)/SpaceMicro"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/ProjetoKeyboard"
+cp "$BIN" "$APP/Contents/MacOS/SpaceMicro"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
-VSIX="../cursor-extension/projeto-keyboard-bridge.vsix"
+VSIX="../cursor-extension/space-micro-bridge.vsix"
 [ -f "$VSIX" ] || ../cursor-extension/package.sh || true
 if [ -f "$VSIX" ]; then cp "$VSIX" "$APP/Contents/Resources/"; else echo "aviso: $VSIX não existe (rode cursor-extension/package.sh)"; fi
 
 codesign --force --options runtime --timestamp=none -s "$SIGN_IDENTITY" "$APP"
 echo "OK: $APP"
-echo "Instale com: cp -R \"$APP\" /Applications/ && open \"/Applications/Projeto Keyboard.app\""
+echo "Instale com: cp -R \"$APP\" /Applications/ && open \"/Applications/Space Micro.app\""

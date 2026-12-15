@@ -1,6 +1,6 @@
 import Foundation
 
-/// Eventos que o firmware manda no modo ligado: {"method":"pk.in","params":{...}}.
+/// Eventos que o firmware manda no modo ligado: {"method":"sm.in","params":{...}}.
 public enum DeviceInput: Equatable, Sendable {
     case key(index: Int, down: Bool)          // 0...5 agentes (AG00..AG05), 6...12 comandos (ACT06..ACT12)
     case encoder(clockwiseSteps: Int)
@@ -25,7 +25,7 @@ public enum DeviceCodec {
     public static func decode(_ json: String) -> DeviceMessage {
         guard let data = json.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return .other(json) }
-        if let method = obj["method"] as? String, method == "pk.in", let p = obj["params"] as? [String: Any],
+        if let method = obj["method"] as? String, method == "sm.in", let p = obj["params"] as? [String: Any],
            let t = p["t"] as? String {
             let down = (p["d"] as? NSNumber)?.intValue == 1
             switch t {
@@ -59,22 +59,22 @@ public enum DeviceCodec {
     }
 
     public static func hello(id: Int, appVersion: String) -> String {
-        request("pk.hello", id: id, params: ["app": appVersion])
+        request("sm.hello", id: id, params: ["app": appVersion])
     }
 
     public static func lights(agents: [LightSpec?], ambient: LightSpec? = nil, commands: LightSpec? = nil) -> String {
         var p: [String: Any] = ["agents": agents.map { spec -> Any in spec?.json ?? NSNull() }]
         if let ambient { p["ambient"] = ambient.json }
         if let commands { p["commands"] = commands.json }
-        return request("pk.lights", id: nil, params: p)
+        return request("sm.lights", id: nil, params: p)
     }
 
     public static func ring(level: Int, count: Int, rgb: UInt32, ms: Int = 1500) -> String {
-        request("pk.ring", id: nil, params: ["level": level, "count": count, "c": Int(rgb), "ms": ms])
+        request("sm.ring", id: nil, params: ["level": level, "count": count, "c": Int(rgb), "ms": ms])
     }
 
     public static func beep(hz: Int, ms: Int) -> String {
-        request("pk.beep", id: nil, params: ["hz": hz, "ms": ms])
+        request("sm.beep", id: nil, params: ["hz": hz, "ms": ms])
     }
 }
 

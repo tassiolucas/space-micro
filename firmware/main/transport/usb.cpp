@@ -19,11 +19,11 @@ namespace {
 aim::Receive receiver=nullptr;
 std::atomic<bool> download{false};
 char serial_number[32];
-const char* strings[]={reinterpret_cast<const char*>(u"\u0409"),pk::manufacturer,pk::product,serial_number,"Projeto Keyboard CDC","Projeto Keyboard HID"};
+const char* strings[]={reinterpret_cast<const char*>(u"\u0409"),sm::manufacturer,sm::product,serial_number,"Space Micro CDC","Space Micro HID"};
 const tusb_desc_device_t device={
     .bLength=sizeof(tusb_desc_device_t),.bDescriptorType=TUSB_DESC_DEVICE,.bcdUSB=0x0200,
     .bDeviceClass=TUSB_CLASS_MISC,.bDeviceSubClass=MISC_SUBCLASS_COMMON,.bDeviceProtocol=MISC_PROTOCOL_IAD,
-    .bMaxPacketSize0=64,.idVendor=pk::usb_vid,.idProduct=pk::usb_pid,.bcdDevice=0x0101,
+    .bMaxPacketSize0=64,.idVendor=sm::usb_vid,.idProduct=sm::usb_pid,.bcdDevice=0x0101,
     .iManufacturer=1,.iProduct=2,.iSerialNumber=3,.bNumConfigurations=1};
 const uint8_t config[]={
     TUD_CONFIG_DESCRIPTOR(1,3,0,TUD_CONFIG_DESC_LEN+TUD_CDC_DESC_LEN+TUD_HID_INOUT_DESC_LEN,0,100),
@@ -45,7 +45,7 @@ namespace aim {
 esp_err_t usb_begin(Receive receive) {
     receiver=receive;uint8_t mac[6]{};
     ESP_ERROR_CHECK(esp_read_mac(mac,ESP_MAC_WIFI_STA));
-    std::snprintf(serial_number,sizeof(serial_number),"PK-%02X%02X%02X%02X%02X%02X",mac[0],mac[1],mac[2],mac[3],mac[4],mac[5]);
+    std::snprintf(serial_number,sizeof(serial_number),"SM-%02X%02X%02X%02X%02X%02X",mac[0],mac[1],mac[2],mac[3],mac[4],mac[5]);
     tinyusb_config_t cfg=TINYUSB_DEFAULT_CONFIG();cfg.descriptor.device=&device;
     cfg.descriptor.full_speed_config=config;cfg.descriptor.string=strings;cfg.descriptor.string_count=6;
     esp_err_t err=tinyusb_driver_install(&cfg);if(err!=ESP_OK)return err;

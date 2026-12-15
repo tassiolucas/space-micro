@@ -1,4 +1,4 @@
-# Projeto Keyboard
+# Space Micro
 
 Firmware próprio + app de barra de menus do macOS para usar o **AI Micro** (clone do Codex Micro, ESP32‑S3, comprado no AliExpress) como painel de controle do **Cursor** no Mac, por **USB ou Bluetooth**.
 
@@ -16,28 +16,28 @@ Firmware próprio + app de barra de menus do macOS para usar o **AI Micro** (clo
 
 ```
 firmware/          ESP-IDF 5.5.4, derivado do AI Micro Basic 0.1.0 (MIT, 虾米实验室)
-mac/               App Swift (SwiftUI MenuBarExtra) + PKCore (lógica pura, com testes)
+mac/               App Swift (SwiftUI MenuBarExtra) + SMCore (lógica pura, com testes)
 cursor-extension/  Extensão ponte do Cursor (JS puro, sem build) -> .vsix
-tools/pk_cli.py    Testa o teclado por HID em Windows/macOS/Linux
+tools/sm_cli.py    Testa o teclado por HID em Windows/macOS/Linux
 docs/              Arquitetura, protocolo, gravação/restauração, hardware
 ```
 
 ## Começando
 
-1. **Teste o firmware sem o Mac (opcional, Windows):** ver [docs/FLASHING.md](docs/FLASHING.md) — faz backup completo da flash antes de gravar. Depois `pip install hidapi` e `python tools/pk_cli.py monitor`.
+1. **Teste o firmware sem o Mac (opcional, Windows):** ver [docs/FLASHING.md](docs/FLASHING.md) — faz backup completo da flash antes de gravar. Depois `pip install hidapi` e `python tools/sm_cli.py monitor`.
 2. **No Mac (macOS 14+, Xcode 15+):**
    ```bash
    cd cursor-extension && ./package.sh            # gera o .vsix (precisa de Node)
-   cd ../mac && swift test                         # testes do PKCore
+   cd ../mac && swift test                         # testes do SMCore
    SIGN_IDENTITY="Apple Development: …" ./scripts/build-app.sh
-   cp -R "build/Projeto Keyboard.app" /Applications/ && open "/Applications/Projeto Keyboard.app"
+   cp -R "build/Space Micro.app" /Applications/ && open "/Applications/Space Micro.app"
    ```
 3. No menu do app: **Permitir Acessibilidade**, aceite **Monitoramento de Entrada**, clique **Instalar hooks** e **Instalar extensão**, recarregue a janela do Cursor.
-4. Ajuste `~/Library/Application Support/ProjetoKeyboard/config.json` (modelos do knob, ações das teclas) e clique **Recarregar**.
+4. Ajuste `~/Library/Application Support/SpaceMicro/config.json` (modelos do knob, ações das teclas) e clique **Recarregar**.
 
 ## Estado e próximos passos
 
-Compilado e testado aqui: firmware (ESP-IDF 5.5.4, `-Werror`), testes de host do protocolo, `PKCore` (13 testes) e o pacote da extensão.
+Compilado e testado aqui: firmware (ESP-IDF 5.5.4, `-Werror`), testes de host do protocolo, `SMCore` (13 testes) e o pacote da extensão.
 **Ainda não validado em hardware/Mac:** ver a lista de verificação em [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#verificação-no-aparelho).
 
 ## Licença

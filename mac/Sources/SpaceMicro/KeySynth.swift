@@ -1,7 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import CoreGraphics
-import PKCore
+import SMCore
 
 /// Injeta atalhos, texto e rolagem no app em primeiro plano (precisa de Acessibilidade).
 /// As teclas de caractere são resolvidas pelo layout ATUAL do Mac (ABNT2, US, US Intl...),
@@ -65,7 +65,7 @@ enum KeySynth {
     @discardableResult
     static func press(_ text: String) -> Bool {
         guard let s = Shortcut(text), let code = keyCode(for: s.key) else {
-            NSLog("[PK] atalho inválido ou tecla não encontrada no layout: \(text)")
+            NSLog("[SM] atalho inválido ou tecla não encontrada no layout: \(text)")
             return false
         }
         let src = CGEventSource(stateID: .hidSystemState)

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Projeto Keyboard Bridge — roda dentro do Cursor e conversa com o app da barra de menus
+// Space Micro Bridge — roda dentro do Cursor e conversa com o app da barra de menus
 // por um socket Unix local. Uma mensagem JSON por linha.
 //   app -> ext: {"type":"exec","id":1,"command":"...","args":[]}
 //               {"type":"listCommands","id":2,"filter":"composer|chat"}
@@ -10,7 +10,7 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 
-const SOCK = path.join(os.homedir(), 'Library', 'Application Support', 'ProjetoKeyboard', 'bridge.sock');
+const SOCK = path.join(os.homedir(), 'Library', 'Application Support', 'SpaceMicro', 'bridge.sock');
 let socket = null;
 let retry = null;
 let status = null;
@@ -21,8 +21,8 @@ function log(msg) { output && output.appendLine(`[${new Date().toISOString()}] $
 
 function setStatus(connected) {
   if (!status) return;
-  status.text = connected ? '$(keyboard) PK' : '$(debug-disconnect) PK';
-  status.tooltip = connected ? 'Projeto Keyboard: conectado ao app' : 'Projeto Keyboard: app não encontrado (clique para tentar de novo)';
+  status.text = connected ? '$(keyboard) SM' : '$(debug-disconnect) SM';
+  status.tooltip = connected ? 'Space Micro: conectado ao app' : 'Space Micro: app não encontrado (clique para tentar de novo)';
 }
 
 function send(obj) {
@@ -75,14 +75,14 @@ function connect() {
 }
 
 function activate(context) {
-  output = vscode.window.createOutputChannel('Projeto Keyboard');
+  output = vscode.window.createOutputChannel('Space Micro');
   status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
-  status.command = 'projetoKeyboard.reconnect';
+  status.command = 'spaceMicro.reconnect';
   setStatus(false);
   status.show();
   context.subscriptions.push(output, status,
-    vscode.commands.registerCommand('projetoKeyboard.reconnect', () => { if (socket) socket.destroy(); connect(); }),
-    vscode.commands.registerCommand('projetoKeyboard.listCommands', async () => {
+    vscode.commands.registerCommand('spaceMicro.reconnect', () => { if (socket) socket.destroy(); connect(); }),
+    vscode.commands.registerCommand('spaceMicro.listCommands', async () => {
       const all = (await vscode.commands.getCommands(true)).filter(c => /composer|chat|agent|aichat|model/i.test(c)).sort();
       const doc = await vscode.workspace.openTextDocument({ content: all.join('\n'), language: 'plaintext' });
       vscode.window.showTextDocument(doc);

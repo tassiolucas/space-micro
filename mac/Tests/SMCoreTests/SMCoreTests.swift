@@ -1,5 +1,5 @@
 import XCTest
-@testable import PKCore
+@testable import SMCore
 
 final class FramingTests: XCTestCase {
     func testRoundTripLongMessage() {
@@ -23,9 +23,9 @@ final class FramingTests: XCTestCase {
 
 final class CodecTests: XCTestCase {
     func testDecodeInputs() {
-        XCTAssertEqual(DeviceCodec.decode(#"{"method":"pk.in","params":{"t":"key","i":3,"d":1}}"#), .input(.key(index: 3, down: true)))
-        XCTAssertEqual(DeviceCodec.decode(#"{"method":"pk.in","params":{"t":"enc","v":-2}}"#), .input(.encoder(clockwiseSteps: -2)))
-        XCTAssertEqual(DeviceCodec.decode(#"{"method":"pk.in","params":{"t":"joy","dir":"left","d":0}}"#), .input(.joystick(.left, down: false)))
+        XCTAssertEqual(DeviceCodec.decode(#"{"method":"sm.in","params":{"t":"key","i":3,"d":1}}"#), .input(.key(index: 3, down: true)))
+        XCTAssertEqual(DeviceCodec.decode(#"{"method":"sm.in","params":{"t":"enc","v":-2}}"#), .input(.encoder(clockwiseSteps: -2)))
+        XCTAssertEqual(DeviceCodec.decode(#"{"method":"sm.in","params":{"t":"joy","dir":"left","d":0}}"#), .input(.joystick(.left, down: false)))
         if case .reply(let id, let result, nil) = DeviceCodec.decode(#"{"id":7,"result":{"firmware":"0.1","battery":80}}"#) {
             XCTAssertEqual(id, 7)
             XCTAssertEqual(result?["firmware"]?.string, "0.1")
@@ -34,7 +34,7 @@ final class CodecTests: XCTestCase {
     }
     func testEncodeLights() {
         let s = DeviceCodec.lights(agents: [LightSpec(rgb: 0xFF0000), nil])
-        XCTAssertTrue(s.contains("\"method\":\"pk.lights\""))
+        XCTAssertTrue(s.contains("\"method\":\"sm.lights\""))
         XCTAssertTrue(s.contains("16711680"))
         XCTAssertTrue(s.contains("null"))
     }
@@ -49,12 +49,12 @@ final class ConfigTests: XCTestCase {
         XCTAssertNil(Shortcut("cmd+"))
     }
     func testRoundTripAndPartialConfig() throws {
-        let data = try JSONEncoder().encode(PKConfig.default)
-        XCTAssertEqual(try JSONDecoder().decode(PKConfig.self, from: data), .default)
-        let partial = try JSONDecoder().decode(PKConfig.self, from: Data(#"{"longPressMs":800,"knobPress":{"shortcut":"cmd+return"}}"#.utf8))
+        let data = try JSONEncoder().encode(SMConfig.default)
+        XCTAssertEqual(try JSONDecoder().decode(SMConfig.self, from: data), .default)
+        let partial = try JSONDecoder().decode(SMConfig.self, from: Data(#"{"longPressMs":800,"knobPress":{"shortcut":"cmd+return"}}"#.utf8))
         XCTAssertEqual(partial.longPressMs, 800)
         XCTAssertEqual(partial.knobPress, .shortcut("cmd+return"))
-        XCTAssertEqual(partial.models, PKConfig.default.models)
+        XCTAssertEqual(partial.models, SMConfig.default.models)
     }
 }
 

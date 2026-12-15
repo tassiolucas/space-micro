@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Testes de host (C++17 + cJSON do ESP-IDF): protocolo da base AI Micro e protocolo pk.*."""
+"""Testes de host (C++17 + cJSON do ESP-IDF): protocolo da base AI Micro e protocolo sm.*."""
 import argparse
 import os
 from pathlib import Path
@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory(prefix="ai-micro-basic-test-") as tmp:
     subprocess.run([args.compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(root / "main"), "-I", str(cjson),
                     str(root / "tests/core_test.cpp"), str(root / "main/protocol/protocol.cpp"), str(cjson / "cJSON.c"), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
-    pk = Path(tmp) / ("pk.exe" if os.name == "nt" else "pk")
+    sm = Path(tmp) / ("sm.exe" if os.name == "nt" else "sm")
     subprocess.run([args.compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(root / "main"), "-I", str(cjson),
-                    str(root / "tests/pk_test.cpp"), str(root / "main/app/pk_protocol.cpp"), str(cjson / "cJSON.c"), "-o", str(pk)], check=True)
-    subprocess.run([str(pk)], check=True)
+                    str(root / "tests/sm_test.cpp"), str(root / "main/app/sm_protocol.cpp"), str(cjson / "cJSON.c"), "-o", str(sm)], check=True)
+    subprocess.run([str(sm)], check=True)

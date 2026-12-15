@@ -158,7 +158,7 @@ final class CursorAX {
 
     /// Diagnóstico: grava a árvore de Acessibilidade da janela em foco num arquivo de texto.
     func dumpTree(to url: URL, maxNodes: Int = 6000) throws {
-        guard let window = focusedWindow() else { throw NSError(domain: "PK", code: 1, userInfo: [NSLocalizedDescriptionKey: "Cursor não está aberto"]) }
+        guard let window = focusedWindow() else { throw NSError(domain: "SM", code: 1, userInfo: [NSLocalizedDescriptionKey: "Cursor não está aberto"]) }
         var lines: [String] = []
         func visit(_ el: AXUIElement, depth: Int) {
             guard lines.count < maxNodes, depth < 60 else { return }

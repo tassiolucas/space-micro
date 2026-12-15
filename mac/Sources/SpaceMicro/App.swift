@@ -1,9 +1,9 @@
 import SwiftUI
 import ServiceManagement
-import PKCore
+import SMCore
 
 @main
-struct ProjetoKeyboardApp: App {
+struct SpaceMicroApp: App {
     @StateObject private var model: AppModel = {
         let m = AppModel()
         m.start()
@@ -54,7 +54,7 @@ struct MenuView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Projeto Keyboard").font(.headline)
+            Text("Space Micro").font(.headline)
             if let d = model.device {
                 Label("\(d.product) · \(d.transport)" + (model.battery.map { " · \($0)%" } ?? ""), systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green)
@@ -101,7 +101,7 @@ struct MenuView: View {
                 Button("Permitir Acessibilidade…") { model.requestAccessibility() }
             }
             if !model.inputMonitoringOK {
-                Text("Permita “Monitoramento de Entrada” para o Projeto Keyboard em Ajustes > Privacidade e Segurança.")
+                Text("Permita “Monitoramento de Entrada” para o Space Micro em Ajustes > Privacidade e Segurança.")
                     .font(.caption).foregroundStyle(.orange)
             }
             HStack {

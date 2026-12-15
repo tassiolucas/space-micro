@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MIT
-// Projeto Keyboard: firmware for the AI Micro (Board3, ESP32-S3 N16R8).
+// Space Micro: firmware for the AI Micro (Board3, ESP32-S3 N16R8).
 // Derived from AI Micro Basic 0.1.0 (MIT, Xiami Lab); see LICENSE-AI-MICRO-BASIC.
 //
 // Two modes:
-//  * LINKED: the Mac app sends pk.hello every ~1 s. The keyboard sends raw events
-//    (pk.in) over the vendor channel, the app decides what to do in Cursor and drives the LEDs.
+//  * LINKED: the Mac app sends sm.hello every ~1 s. The keyboard sends raw events
+//    (sm.in) over the vendor channel, the app decides what to do in Cursor and drives the LEDs.
 //  * PLUG AND PLAY: without a heartbeat, keys become HID shortcuts (app/fallback_keymap.hpp).
 #include "board/board.hpp"
 #include "transport/transport.hpp"
 #include "protocol/protocol.hpp"
-#include "app/pk_protocol.hpp"
+#include "app/sm_protocol.hpp"
 #include "app/fallback_keymap.hpp"
 #include "app/identity.hpp"
 #include "esp_mac.h"
@@ -26,10 +26,10 @@
 #include <cstdio>
 #include <cstring>
 namespace {
-constexpr const char* TAG = "pk";
+constexpr const char* TAG = "sm";
 aim::Board board;
-aim::Protocol base_protocol(PK_VERSION);
-pk::PkProtocol pk_protocol;
+aim::Protocol base_protocol(SM_VERSION);
+sm::SmProtocol sm_protocol;
 aim::Framer framers[2];
 struct Rx { aim::Link link; uint8_t data[63]; };
 struct Tx { aim::Link link; uint8_t report = 6; char json[aim::json_limit + 1]; };
@@ -77,7 +77,7 @@ void transmit(void*) {
 // ---------- Plug and play mode: standard keyboard report (report 1) ----------
 // Sources that can hold a chord: 13 keys, knob, joystick.
 constexpr unsigned kKnobSource = 13, kJoySource = 14, kTapSource = 15, kSources = 16;
-std::array<pk::Chord, kSources> held{};
+std::array<sm::Chord, kSources> held{};
 void send_keyboard() {
     Tx tx{};
     tx.link = active_link();
@@ -91,12 +91,12 @@ void send_keyboard() {
     tx.json[0] = char(mods);
     if (xQueueSend(tx_queue, &tx, 0) != pdTRUE) ++tx_failed;
 }
-void hold(unsigned source, pk::Chord chord, bool down) {
+void hold(unsigned source, sm::Chord chord, bool down) {
     if (!chord.key && !chord.mod) return;
-    held[source] = down ? chord : pk::Chord{};
+    held[source] = down ? chord : sm::Chord{};
     send_keyboard();
 }
-void tap(pk::Chord chord) {
+void tap(sm::Chord chord) {
     hold(kTapSource, chord, true);
     hold(kTapSource, chord, false);
 }
@@ -106,13 +106,13 @@ void release_all() {
     if (any) send_keyboard();
 }
 void fallback(aim::InputEvent e) {
-#if CONFIG_PK_FALLBACK_KEYBOARD
+#if CONFIG_SM_FALLBACK_KEYBOARD
     switch (e.kind) {
-        case aim::InputKind::Key: hold(unsigned(e.index), pk::key_chords[unsigned(e.index)], e.pressed); break;
-        case aim::InputKind::Encoder: tap(pk::encoder_chord(e.index)); break;
-        case aim::InputKind::EncoderPress: hold(kKnobSource, pk::encoder_press, e.pressed); break;
+        case aim::InputKind::Key: hold(unsigned(e.index), sm::key_chords[unsigned(e.index)], e.pressed); break;
+        case aim::InputKind::Encoder: tap(sm::encoder_chord(e.index)); break;
+        case aim::InputKind::EncoderPress: hold(kKnobSource, sm::encoder_press, e.pressed); break;
         case aim::InputKind::Joystick:
-            hold(kJoySource, {0, pk::joystick_keys[std::min(4, std::max(0, e.index))]}, e.pressed);
+            hold(kJoySource, {0, sm::joystick_keys[std::min(4, std::max(0, e.index))]}, e.pressed);
             break;
         default: break;
     }
@@ -134,12 +134,12 @@ const char* direction_name(int d) {
 void forward(aim::InputEvent e) {
     const auto link = active_link();
     switch (e.kind) {
-        case aim::InputKind::Key: enqueue(link, pk::PkProtocol::key(unsigned(e.index), e.pressed)); break;
-        case aim::InputKind::Encoder: enqueue(link, pk::PkProtocol::encoder(e.index)); break;
-        case aim::InputKind::EncoderPress: enqueue(link, pk::PkProtocol::knob(e.pressed)); break;
-        case aim::InputKind::Joystick: enqueue(link, pk::PkProtocol::joystick(direction_name(e.index), e.pressed)); break;
-        case aim::InputKind::Touch: enqueue(link, pk::PkProtocol::touch(e.pressed)); break;
-        case aim::InputKind::Power: enqueue(link, pk::PkProtocol::power(e.pressed)); break;
+        case aim::InputKind::Key: enqueue(link, sm::SmProtocol::key(unsigned(e.index), e.pressed)); break;
+        case aim::InputKind::Encoder: enqueue(link, sm::SmProtocol::encoder(e.index)); break;
+        case aim::InputKind::EncoderPress: enqueue(link, sm::SmProtocol::knob(e.pressed)); break;
+        case aim::InputKind::Joystick: enqueue(link, sm::SmProtocol::joystick(direction_name(e.index), e.pressed)); break;
+        case aim::InputKind::Touch: enqueue(link, sm::SmProtocol::touch(e.pressed)); break;
+        case aim::InputKind::Power: enqueue(link, sm::SmProtocol::power(e.pressed)); break;
     }
 }
 
@@ -164,8 +164,8 @@ void input(aim::InputEvent e) {
 std::string status() {
     cJSON* j = cJSON_CreateObject();
     const auto& s = board.snapshot();
-    cJSON_AddStringToObject(j, "version", PK_VERSION);
-    cJSON_AddStringToObject(j, "firmwareFamily", pk::firmware_family);
+    cJSON_AddStringToObject(j, "version", SM_VERSION);
+    cJSON_AddStringToObject(j, "firmwareFamily", sm::firmware_family);
     cJSON_AddStringToObject(j, "hardwareRevision", "Board3");
     cJSON_AddStringToObject(j, "base_mac", base_mac);
     cJSON_AddBoolToObject(j, "app_linked", linked());
@@ -194,7 +194,7 @@ std::string status() {
 
 void handle_message(aim::Link link, const std::string& json, int64_t now) {
     bool handled = false;
-    std::string reply = pk_protocol.request(json, now, handled);
+    std::string reply = sm_protocol.request(json, now, handled);
     if (!handled) reply = base_protocol.request(json);  // sys.version, device.status, v.oai.*
     enqueue(link, reply);
 }
@@ -208,7 +208,7 @@ void render(int64_t now) {
     } else {
         board.render(base_protocol.lights, now);
     }
-    const auto& r = pk_protocol.ring;
+    const auto& r = sm_protocol.ring;
     if (r.count && now < r.until_ms) {
         // The base (8 LEDs) becomes a meter for the model picked with the knob.
         const unsigned lit = std::max(1u, (r.level * 8 + r.count / 2) / r.count);
@@ -229,23 +229,23 @@ extern "C" void app_main() {
     ESP_ERROR_CHECK(aim::usb_begin(receive));
     board_error = board.begin();
     ble_error = aim::ble_begin(receive);
-    ESP_LOGI(TAG, "%s board=%s BLE=%s", PK_VERSION, esp_err_to_name(board_error), esp_err_to_name(ble_error));
+    ESP_LOGI(TAG, "%s board=%s BLE=%s", SM_VERSION, esp_err_to_name(board_error), esp_err_to_name(ble_error));
 
     base_protocol.status = status;
-    pk_protocol.lights = &base_protocol.lights;
-    pk_protocol.heartbeat = [] { linked_until = now_ms() + CONFIG_PK_HEARTBEAT_TIMEOUT_MS; };
-    pk_protocol.beep = [](unsigned hz, unsigned ms) { return board.tone(hz, ms); };
-    pk_protocol.ble_forget = [] { if (ble_error == ESP_OK) aim::ble_forget(); };
-    pk_protocol.info = [] {
-        pk::DeviceInfo d;
-        d.firmware = PK_VERSION;
+    sm_protocol.lights = &base_protocol.lights;
+    sm_protocol.heartbeat = [] { linked_until = now_ms() + CONFIG_SM_HEARTBEAT_TIMEOUT_MS; };
+    sm_protocol.beep = [](unsigned hz, unsigned ms) { return board.tone(hz, ms); };
+    sm_protocol.ble_forget = [] { if (ble_error == ESP_OK) aim::ble_forget(); };
+    sm_protocol.info = [] {
+        sm::DeviceInfo d;
+        d.firmware = SM_VERSION;
         d.transport = aim::usb_active() ? "usb" : "ble";
         const auto& s = board.snapshot();
         if (s.battery_valid) d.battery = s.battery_percent;
         d.charging = s.charging;
         return d;
     };
-    ESP_ERROR_CHECK(xTaskCreate(transmit, "pk_tx", 6144, nullptr, 3, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+    ESP_ERROR_CHECK(xTaskCreate(transmit, "sm_tx", 6144, nullptr, 3, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 
     int64_t last_frame = 0, last_status = 0;
     while (true) {
@@ -263,8 +263,8 @@ extern "C" void app_main() {
         if (is_linked != was_linked) {
             was_linked = is_linked;
             release_all();  // never leave a key stuck when switching modes
-            if (!is_linked) { base_protocol.lights = {}; pk_protocol.ring = {}; }
-            aim::usb_line(is_linked ? "PK linked" : "PK unlinked (plug and play)");
+            if (!is_linked) { base_protocol.lights = {}; sm_protocol.ring = {}; }
+            aim::usb_line(is_linked ? "SM linked" : "SM unlinked (plug and play)");
         }
 
         char line[256];

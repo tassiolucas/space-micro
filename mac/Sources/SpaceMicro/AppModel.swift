@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 import IOKit.hid
-import PKCore
+import SMCore
 
 /// Liga tudo: teclado (HID) <-> intenções <-> Cursor (atalhos, Acessibilidade, extensão, hooks).
 /// Roda inteiro na thread principal (callbacks HID e socket são agendados no main run loop).
@@ -18,7 +18,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var lastMessage = ""
     @Published private(set) var accessibilityOK = AXIsProcessTrusted()
     @Published private(set) var inputMonitoringOK = true
-    @Published var config = PKConfig.load(from: Paths.config)
+    @Published var config = SMConfig.load(from: Paths.config)
 
     let keyboard = HIDKeyboard()
     let bridge = BridgeServer()
@@ -79,7 +79,7 @@ final class AppModel: ObservableObject {
     }
 
     func reloadConfig() {
-        config = PKConfig.load(from: Paths.config)
+        config = SMConfig.load(from: Paths.config)
         applyConfig()
         note("Configuração recarregada")
     }
@@ -284,7 +284,7 @@ final class AppModel: ObservableObject {
 
     func note(_ text: String) {
         lastMessage = text
-        NSLog("[PK] \(text)")
+        NSLog("[SM] \(text)")
     }
 
     // MARK: - Ações do menu

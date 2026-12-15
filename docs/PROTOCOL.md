@@ -1,4 +1,4 @@
-# Protocolo pk.* (versão 1)
+# Protocolo sm.* (versão 1)
 
 ## Transporte
 
@@ -10,18 +10,18 @@ Cada report: `[0x02][len 1..61][len bytes]`. Uma mensagem JSON termina em `\n` e
 
 | Método | params | Efeito |
 |---|---|---|
-| `pk.hello` | `{"app":"0.1.0"}` | **Heartbeat.** Liga o modo app por 3 s (`CONFIG_PK_HEARTBEAT_TIMEOUT_MS`). Resposta: `{family, firmware, protocol, transport, keys, battery?, charging}` |
-| `pk.lights` | `{"agents":[L\|null ×≤6], "ambient":L, "commands":L}` | LEDs. `L = {"c":0xRRGGBB, "b":0..1, "e":0..6, "s":0..1}` (efeitos: 0 off, 1 sólido, 2 cobra, 3 arco-íris, 4 respiração, 5 gradiente, 6 respiração suave). `null` mantém a luz atual. |
-| `pk.ring` | `{"level":1..n, "count":n, "c":rgb, "ms":1500}` | Anel da base (8 LEDs) como medidor por `ms` (0 = fixo). |
-| `pk.beep` | `{"hz":100..10000, "ms":0..2000}` | Bipe. |
-| `pk.ble_forget` | — | Apaga o pareamento BLE. |
+| `sm.hello` | `{"app":"0.1.0"}` | **Heartbeat.** Liga o modo app por 3 s (`CONFIG_SM_HEARTBEAT_TIMEOUT_MS`). Resposta: `{family, firmware, protocol, transport, keys, battery?, charging}` |
+| `sm.lights` | `{"agents":[L\|null ×≤6], "ambient":L, "commands":L}` | LEDs. `L = {"c":0xRRGGBB, "b":0..1, "e":0..6, "s":0..1}` (efeitos: 0 off, 1 sólido, 2 cobra, 3 arco-íris, 4 respiração, 5 gradiente, 6 respiração suave). `null` mantém a luz atual. |
+| `sm.ring` | `{"level":1..n, "count":n, "c":rgb, "ms":1500}` | Anel da base (8 LEDs) como medidor por `ms` (0 = fixo). |
+| `sm.beep` | `{"hz":100..10000, "ms":0..2000}` | Bipe. |
+| `sm.ble_forget` | — | Apaga o pareamento BLE. |
 | `sys.version`, `device.status` | — | Herdados da base. |
 
 Mensagens com `id` recebem `{"id":…,"result":…}` ou `{"id":…,"error":{"code","message"}}`. Sem `id`, nada volta.
 
 ## Teclado → app (só no modo app)
 
-`{"method":"pk.in","params":{…}}`
+`{"method":"sm.in","params":{…}}`
 
 | `t` | Campos | Observação |
 |---|---|---|
@@ -34,7 +34,7 @@ Mensagens com `id` recebem `{"id":…,"result":…}` ou `{"id":…,"error":{"cod
 
 ## Ponte local (app ↔ Cursor)
 
-Socket Unix `~/Library/Application Support/ProjetoKeyboard/bridge.sock` (permissão 0600), uma linha JSON por mensagem.
+Socket Unix `~/Library/Application Support/SpaceMicro/bridge.sock` (permissão 0600), uma linha JSON por mensagem.
 
 - Hooks: `{"type":"hook","event":"stop","data":{…payload do hook do Cursor…}}`
 - Extensão → app: `{"type":"hello","client":"cursor-extension","version":"0.1.0","workspace":[…]}` e `{"type":"result","id":n,"ok":true,…}`

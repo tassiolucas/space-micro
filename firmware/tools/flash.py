@@ -21,7 +21,7 @@ if not re.fullmatch(r"[0-9A-F]{12}", expected):
     parser.error("invalid --expected-mac format")
 build = args.build_dir.resolve()
 paths = [(0, "bootloader/bootloader.bin"), (0x8000, "partition_table/partition-table.bin"),
-         (0xF000, "ota_data_initial.bin"), (0x20000, "projeto_keyboard.bin")]
+         (0xF000, "ota_data_initial.bin"), (0x20000, "space_micro.bin")]
 limits = [0x8000, 0x1000, 0x2000, 0x200000]
 for (_, name), maximum in zip(paths, limits):
     file = build / name

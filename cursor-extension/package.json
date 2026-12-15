@@ -1,19 +1,19 @@
 {
-  "name": "projeto-keyboard-bridge",
-  "displayName": "Projeto Keyboard Bridge",
-  "description": "Ponte entre o Cursor e o app Projeto Keyboard (teclado AI Micro): executa comandos e informa o estado.",
+  "name": "space-micro-bridge",
+  "displayName": "Space Micro Bridge",
+  "description": "Ponte entre o Cursor e o app Space Micro (teclado AI Micro): executa comandos e informa o estado.",
   "version": "0.1.0",
   "publisher": "tassiolucas",
   "license": "MIT",
-  "repository": { "type": "git", "url": "https://github.com/tassiolucas/projeto-keyboard" },
+  "repository": { "type": "git", "url": "https://github.com/tassiolucas/space-micro" },
   "engines": { "vscode": "^1.80.0" },
   "categories": ["Other"],
   "activationEvents": ["onStartupFinished"],
   "main": "./extension.js",
   "contributes": {
     "commands": [
-      { "command": "projetoKeyboard.reconnect", "title": "Projeto Keyboard: Reconectar ao app" },
-      { "command": "projetoKeyboard.listCommands", "title": "Projeto Keyboard: Listar comandos de chat/agente" }
+      { "command": "spaceMicro.reconnect", "title": "Space Micro: Reconectar ao app" },
+      { "command": "spaceMicro.listCommands", "title": "Space Micro: Listar comandos de chat/agente" }
     ]
   }
 }

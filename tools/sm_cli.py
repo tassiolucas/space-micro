@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Ferramenta de teste do Projeto Keyboard (Windows, macOS ou Linux).
+"""Ferramenta de teste do Space Micro (Windows, macOS ou Linux).
 
 Fala com o canal HID vendor do firmware (report 6), igual ao app do Mac.
 
   pip install hidapi
-  python tools/pk_cli.py list               # aparelhos encontrados
-  python tools/pk_cli.py monitor            # liga o "modo app" e mostra teclas/knob/joystick
-  python tools/pk_cli.py demo               # pisca os LEDs dos 6 agentes e o anel
-  python tools/pk_cli.py beep               # bipe curto
-  python tools/pk_cli.py status             # device.status completo
+  python tools/sm_cli.py list               # aparelhos encontrados
+  python tools/sm_cli.py monitor            # liga o "modo app" e mostra teclas/knob/joystick
+  python tools/sm_cli.py demo               # pisca os LEDs dos 6 agentes e o anel
+  python tools/sm_cli.py beep               # bipe curto
+  python tools/sm_cli.py status             # device.status completo
 
-Sem o app (ou este script) mandando pk.hello, o teclado volta ao modo plug and play em ~3 s.
+Sem o app (ou este script) mandando sm.hello, o teclado volta ao modo plug and play em ~3 s.
 """
 import argparse
 import json
@@ -23,7 +23,7 @@ except ImportError:
     sys.exit("Instale a dependência: pip install hidapi")
 
 VID = 0x303A
-PIDS = (0x8362, 0x8360)  # Projeto Keyboard, identidade de compatibilidade
+PIDS = (0x8362, 0x8360)  # Space Micro, identidade de compatibilidade
 REPORT_ID, REPORT_SIZE, FRAGMENT = 6, 63, 61
 
 
@@ -83,7 +83,7 @@ class Device:
 def open_first():
     devices = find()
     if not devices:
-        sys.exit("Teclado não encontrado (VID 303A, PID 8362/8360). Está com o firmware do Projeto Keyboard?")
+        sys.exit("Teclado não encontrado (VID 303A, PID 8362/8360). Está com o firmware do Space Micro?")
     return Device(devices[0])
 
 
@@ -99,11 +99,11 @@ def cmd_monitor(_):
     last = 0
     while True:
         if time.time() - last > 1:
-            dev.request("pk.hello", {"app": "pk_cli"})
+            dev.request("sm.hello", {"app": "sm_cli"})
             last = time.time()
         for m in dev.poll():
             p = m.get("params", {})
-            if m.get("method") == "pk.in":
+            if m.get("method") == "sm.in":
                 t = p.get("t")
                 if t == "key":
                     print(f"tecla {names[p['i']]:>3} {'↓' if p['d'] else '↑'}")
@@ -122,10 +122,10 @@ def cmd_demo(_):
     dev = open_first()
     colors = [0xEF4444, 0xF59E0B, 0x22C55E, 0x06B6D4, 0x3B82F6, 0x8B5CF6]
     for step in range(12):
-        dev.request("pk.hello", {"app": "pk_cli"})
+        dev.request("sm.hello", {"app": "sm_cli"})
         agents = [{"c": colors[(i + step) % 6], "b": 0.3, "e": 1} for i in range(6)]
-        dev.notify("pk.lights", {"agents": agents, "commands": {"c": 0xFFFFFF, "b": 0.05}})
-        dev.notify("pk.ring", {"level": step % 5 + 1, "count": 5, "c": colors[step % 6], "ms": 800})
+        dev.notify("sm.lights", {"agents": agents, "commands": {"c": 0xFFFFFF, "b": 0.05}})
+        dev.notify("sm.ring", {"level": step % 5 + 1, "count": 5, "c": colors[step % 6], "ms": 800})
         time.sleep(0.4)
         dev.poll()
     print("ok")
@@ -133,7 +133,7 @@ def cmd_demo(_):
 
 def cmd_beep(_):
     dev = open_first()
-    dev.request("pk.beep", {"hz": 2200, "ms": 120})
+    dev.request("sm.beep", {"hz": 2200, "ms": 120})
     time.sleep(0.2)
     print(dev.poll())
 

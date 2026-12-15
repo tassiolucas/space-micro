@@ -2,27 +2,27 @@ import Foundation
 
 enum Paths {
     static let support = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/ProjetoKeyboard", isDirectory: true)
+        .appendingPathComponent("Library/Application Support/SpaceMicro", isDirectory: true)
     static let socket = support.appendingPathComponent("bridge.sock").path
     static let config = support.appendingPathComponent("config.json")
     static let slots = support.appendingPathComponent("slots.json")
     static let cursorDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cursor", isDirectory: true)
     static let hooksJSON = cursorDir.appendingPathComponent("hooks.json")
-    static let hookScript = cursorDir.appendingPathComponent("hooks/projeto-keyboard-hook.sh")
+    static let hookScript = cursorDir.appendingPathComponent("hooks/space-micro-hook.sh")
     static let cursorCLI = "/Applications/Cursor.app/Contents/Resources/app/bin/cursor"
 }
 
 /// Instala o script e as entradas em ~/.cursor/hooks.json sem apagar hooks que você já tenha.
 enum HookInstaller {
     static let events = ["sessionStart", "beforeSubmitPrompt", "postToolUse", "afterAgentResponse", "stop", "sessionEnd"]
-    static let marker = "projeto-keyboard-hook.sh"
+    static let marker = "space-micro-hook.sh"
 
     static let script = """
     #!/bin/sh
-    # Projeto Keyboard: encaminha eventos dos hooks do Cursor para o app da barra de menus.
+    # Space Micro: encaminha eventos dos hooks do Cursor para o app da barra de menus.
     # Nunca bloqueia nem altera o agente: responde na hora e envia em segundo plano.
     EVENT="$1"
-    SOCK="$HOME/Library/Application Support/ProjetoKeyboard/bridge.sock"
+    SOCK="$HOME/Library/Application Support/SpaceMicro/bridge.sock"
     PAYLOAD=$(cat)
     [ -z "$PAYLOAD" ] && PAYLOAD='{}'
     if [ -S "$SOCK" ]; then
@@ -49,11 +49,11 @@ enum HookInstaller {
         var root: [String: Any] = ["version": 1, "hooks": [String: Any]()]
         if let data = try? Data(contentsOf: Paths.hooksJSON) {
             guard let existing = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw NSError(domain: "PK", code: 2, userInfo: [NSLocalizedDescriptionKey: "~/.cursor/hooks.json não é um objeto JSON; não alterei nada."])
+                throw NSError(domain: "SM", code: 2, userInfo: [NSLocalizedDescriptionKey: "~/.cursor/hooks.json não é um objeto JSON; não alterei nada."])
             }
             root = existing
             // Backup antes da primeira alteração.
-            let backup = Paths.hooksJSON.appendingPathExtension("bak-projeto-keyboard")
+            let backup = Paths.hooksJSON.appendingPathExtension("bak-space-micro")
             if !fm.fileExists(atPath: backup.path) { try data.write(to: backup) }
         }
         root["version"] = root["version"] ?? 1
@@ -85,7 +85,7 @@ enum HookInstaller {
 
 /// Instala a extensão ponte (.vsix embutido no app) com o CLI do Cursor.
 enum ExtensionInstaller {
-    static func vsixURL() -> URL? { Bundle.main.url(forResource: "projeto-keyboard-bridge", withExtension: "vsix") }
+    static func vsixURL() -> URL? { Bundle.main.url(forResource: "space-micro-bridge", withExtension: "vsix") }
 
     static func install(completion: @escaping (Bool, String) -> Void) {
         guard let vsix = vsixURL() else { completion(false, "VSIX não encontrado no app (rode scripts/build-app.sh)"); return }

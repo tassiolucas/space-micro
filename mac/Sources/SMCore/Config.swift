@@ -53,7 +53,7 @@ public struct CommandKey: Codable, Equatable, Sendable {
     public init(_ label: String, _ action: Action) { self.label = label; self.action = action }
 }
 
-public struct PKConfig: Codable, Equatable, Sendable {
+public struct SMConfig: Codable, Equatable, Sendable {
     public var version = 1
     /// ACT06...ACT12, em ordem: ⚡ ✓ ⊗ ↗ 🎤 ✎ ☺
     public var commandKeys: [CommandKey]
@@ -76,7 +76,7 @@ public struct PKConfig: Codable, Equatable, Sendable {
         self.commandKeys = commandKeys; self.models = models; self.openModelPicker = openModelPicker
     }
 
-    public static let `default` = PKConfig(
+    public static let `default` = SMConfig(
         commandKeys: [
             CommandKey("⚡ Novo chat", .shortcut("cmd+t")),
             CommandKey("✓ Aceitar tudo", .shortcut("cmd+return")),
@@ -97,9 +97,9 @@ public struct PKConfig: Codable, Equatable, Sendable {
         openModelPicker: .shortcut("cmd+opt+/")
     )
 
-    public static func load(from url: URL) -> PKConfig {
+    public static func load(from url: URL) -> SMConfig {
         guard let data = try? Data(contentsOf: url) else { return .default }
-        return (try? JSONDecoder().decode(PKConfig.self, from: data)) ?? .default
+        return (try? JSONDecoder().decode(SMConfig.self, from: data)) ?? .default
     }
     public func save(to url: URL) throws {
         let enc = JSONEncoder()
@@ -142,14 +142,14 @@ public struct Shortcut: Equatable, Sendable {
 }
 
 // Decodificação tolerante: chaves ausentes no config.json usam o padrão.
-extension PKConfig {
+extension SMConfig {
     private enum CodingKeys: String, CodingKey {
         case version, commandKeys, models, openModelPicker, modelApplyDelayMs, invertEncoder, longPressMs
         case joystickMode, scrollLinesPerTick, scrollRepeatMs, knobPress, cursorBundleIDs, onlyWhenCursorFrontmost
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let d = PKConfig.default
+        let d = SMConfig.default
         self.init(commandKeys: try c.decodeIfPresent([CommandKey].self, forKey: .commandKeys) ?? d.commandKeys,
                   models: try c.decodeIfPresent([ModelPreset].self, forKey: .models) ?? d.models,
                   openModelPicker: try c.decodeIfPresent(Action.self, forKey: .openModelPicker) ?? d.openModelPicker)

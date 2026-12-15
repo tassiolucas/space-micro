@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-#include "pk_protocol.hpp"
+#include "sm_protocol.hpp"
 #include "cJSON.h"
 #include <cmath>
 #include <cstring>
 #include <memory>
-namespace pk {
+namespace sm {
 namespace {
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 std::string encode(const cJSON* j) {
@@ -35,7 +35,7 @@ bool parse_light(const cJSON* o, aim::Light& l) {
 }
 std::string notification(cJSON* params) {
     Json j(cJSON_CreateObject(), cJSON_Delete);
-    cJSON_AddStringToObject(j.get(), "method", "pk.in");
+    cJSON_AddStringToObject(j.get(), "method", "sm.in");
     cJSON_AddItemToObject(j.get(), "params", params);
     return encode(j.get());
 }
@@ -47,23 +47,23 @@ std::string event(const char* type, bool down) {
 }
 }  // namespace
 
-std::string PkProtocol::key(unsigned index, bool down) {
+std::string SmProtocol::key(unsigned index, bool down) {
     cJSON* p = cJSON_CreateObject();
     cJSON_AddStringToObject(p, "t", "key");
     cJSON_AddNumberToObject(p, "i", index);
     cJSON_AddNumberToObject(p, "d", down ? 1 : 0);
     return notification(p);
 }
-std::string PkProtocol::encoder(int cw) {
+std::string SmProtocol::encoder(int cw) {
     cJSON* p = cJSON_CreateObject();
     cJSON_AddStringToObject(p, "t", "enc");
     cJSON_AddNumberToObject(p, "v", cw);
     return notification(p);
 }
-std::string PkProtocol::knob(bool d) { return event("knob", d); }
-std::string PkProtocol::touch(bool d) { return event("touch", d); }
-std::string PkProtocol::power(bool d) { return event("power", d); }
-std::string PkProtocol::joystick(const char* dir, bool down) {
+std::string SmProtocol::knob(bool d) { return event("knob", d); }
+std::string SmProtocol::touch(bool d) { return event("touch", d); }
+std::string SmProtocol::power(bool d) { return event("power", d); }
+std::string SmProtocol::joystick(const char* dir, bool down) {
     cJSON* p = cJSON_CreateObject();
     cJSON_AddStringToObject(p, "t", "joy");
     cJSON_AddStringToObject(p, "dir", dir);
@@ -71,12 +71,12 @@ std::string PkProtocol::joystick(const char* dir, bool down) {
     return notification(p);
 }
 
-std::string PkProtocol::request(const std::string& text, int64_t now, bool& handled) {
+std::string SmProtocol::request(const std::string& text, int64_t now, bool& handled) {
     handled = false;
     Json in(cJSON_ParseWithLength(text.c_str(), text.size()), cJSON_Delete);
     if (!in || !cJSON_IsObject(in.get())) return {};
     const cJSON* m = cJSON_GetObjectItemCaseSensitive(in.get(), "method");
-    if (!cJSON_IsString(m) || std::strncmp(m->valuestring, "pk.", 3) != 0) return {};
+    if (!cJSON_IsString(m) || std::strncmp(m->valuestring, "sm.", 3) != 0) return {};
     handled = true;
     const cJSON* id = cJSON_GetObjectItemCaseSensitive(in.get(), "id");
     const cJSON* p = cJSON_GetObjectItemCaseSensitive(in.get(), "params");
@@ -97,11 +97,11 @@ std::string PkProtocol::request(const std::string& text, int64_t now, bool& hand
     };
     const char* method = m->valuestring;
 
-    if (!std::strcmp(method, "pk.hello")) {
+    if (!std::strcmp(method, "sm.hello")) {
         if (heartbeat) heartbeat();
         cJSON* r = cJSON_CreateObject();
         DeviceInfo d = info ? info() : DeviceInfo{};
-        cJSON_AddStringToObject(r, "family", "projeto-keyboard");
+        cJSON_AddStringToObject(r, "family", "space-micro");
         cJSON_AddStringToObject(r, "firmware", d.firmware.c_str());
         cJSON_AddNumberToObject(r, "protocol", 1);
         cJSON_AddStringToObject(r, "transport", d.transport.c_str());
@@ -110,7 +110,7 @@ std::string PkProtocol::request(const std::string& text, int64_t now, bool& hand
         cJSON_AddBoolToObject(r, "charging", d.charging);
         return finish(r);
     }
-    if (!std::strcmp(method, "pk.lights")) {
+    if (!std::strcmp(method, "sm.lights")) {
         if (!lights || !cJSON_IsObject(p)) return error(-32602, "Expected object");
         aim::Lights next = *lights;
         const cJSON* agents = cJSON_GetObjectItemCaseSensitive(p, "agents");
@@ -130,7 +130,7 @@ std::string PkProtocol::request(const std::string& text, int64_t now, bool& hand
         *lights = next;
         return finish(nullptr);
     }
-    if (!std::strcmp(method, "pk.ring")) {
+    if (!std::strcmp(method, "sm.ring")) {
         if (!cJSON_IsObject(p)) return error(-32602, "Expected object");
         const cJSON* level = cJSON_GetObjectItemCaseSensitive(p, "level");
         const cJSON* count = cJSON_GetObjectItemCaseSensitive(p, "count");
@@ -146,17 +146,17 @@ std::string PkProtocol::request(const std::string& text, int64_t now, bool& hand
         ring.until_ms = duration ? now + duration : INT64_MAX;
         return finish(nullptr);
     }
-    if (!std::strcmp(method, "pk.beep")) {
+    if (!std::strcmp(method, "sm.beep")) {
         const cJSON* hz = cJSON_GetObjectItemCaseSensitive(p, "hz");
         const cJSON* ms = cJSON_GetObjectItemCaseSensitive(p, "ms");
         if (!integer(hz, 100, 10000) || !integer(ms, 0, 2000)) return error(-32602, "hz/ms");
         bool ok = beep && beep(unsigned(hz->valueint), unsigned(ms->valueint));
         return ok ? finish(nullptr) : error(-32000, "beep failed");
     }
-    if (!std::strcmp(method, "pk.ble_forget")) {
+    if (!std::strcmp(method, "sm.ble_forget")) {
         if (ble_forget) ble_forget();
         return finish(nullptr);
     }
     return error(-32601, "Method not found");
 }
-}  // namespace pk
+}  // namespace sm

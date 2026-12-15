@@ -1,7 +1,7 @@
 import Foundation
 import IOKit
 import IOKit.hid
-import PKCore
+import SMCore
 
 /// Conversa com o teclado pelo canal HID vendor (usage page 0xFF00, report 6).
 /// Funciona igual por USB e por Bluetooth: o macOS expõe os dois como IOHIDDevice.
@@ -12,7 +12,7 @@ final class HIDKeyboard {
     var onChange: ((Info?) -> Void)?
     var onPermissionProblem: (() -> Void)?
 
-    /// PIDs aceitos: 0x8362 = Projeto Keyboard; 0x8360 = identidade de compatibilidade.
+    /// PIDs aceitos: 0x8362 = Space Micro; 0x8360 = identidade de compatibilidade.
     var productIDs: [Int] = [0x8362, 0x8360]
     let vendorID = 0x303A
 

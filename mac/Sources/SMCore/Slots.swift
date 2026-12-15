@@ -17,7 +17,7 @@ public struct Slot: Codable, Equatable, Sendable {
     public init() {}
 }
 
-/// Evento recebido de um hook do Cursor (~/.cursor/hooks.json -> pk-hook.sh -> socket).
+/// Evento recebido de um hook do Cursor (~/.cursor/hooks.json -> sm-hook.sh -> socket).
 public struct HookEvent: Equatable, Sendable {
     public var event: String               // beforeSubmitPrompt, stop, afterAgentResponse, ...
     public var conversationID: String?

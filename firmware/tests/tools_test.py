@@ -13,7 +13,7 @@ sys.path.insert(0, str(root / "tools"))
 import checksum_manifest  # noqa: E402
 import enter_download  # noqa: E402
 
-FILES = ["bootloader/bootloader.bin", "projeto_keyboard.bin"]
+FILES = ["bootloader/bootloader.bin", "space_micro.bin"]
 
 
 def sha(data):
@@ -53,18 +53,18 @@ class ChecksumManifestTest(unittest.TestCase):
     def test_changed_file_is_rejected(self):
         self.write(self.lines)
         (self.build / FILES[1]).write_bytes(b"tampered")
-        self.assert_rejected("mismatch: projeto_keyboard.bin")
+        self.assert_rejected("mismatch: space_micro.bin")
 
     def test_missing_entry_is_rejected(self):
         self.write(self.lines[:1])
-        self.assert_rejected("no entry for projeto_keyboard.bin")
+        self.assert_rejected("no entry for space_micro.bin")
 
     def test_empty_manifest_is_rejected(self):
         self.write([])
         self.assert_rejected("no entry for")
 
     def test_malformed_line_is_rejected(self):
-        for bad in ["not-a-hash  projeto_keyboard.bin", sha(b"x"), "abc123  projeto_keyboard.bin"]:
+        for bad in ["not-a-hash  space_micro.bin", sha(b"x"), "abc123  space_micro.bin"]:
             with self.subTest(bad=bad):
                 self.write(self.lines + [bad])
                 self.assert_rejected("line 3")
@@ -79,7 +79,7 @@ class ChecksumManifestTest(unittest.TestCase):
 
     def test_shipped_dist_matches_its_manifest(self):
         names = ["bootloader/bootloader.bin", "partition_table/partition-table.bin",
-                 "ota_data_initial.bin", "projeto_keyboard.bin"]
+                 "ota_data_initial.bin", "space_micro.bin"]
         self.assertTrue(checksum_manifest.verify(root / "dist", names))
 
 

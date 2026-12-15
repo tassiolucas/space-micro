@@ -1,6 +1,6 @@
 import Foundation
 
-/// Socket Unix local (~/Library/Application Support/ProjetoKeyboard/bridge.sock).
+/// Socket Unix local (~/Library/Application Support/SpaceMicro/bridge.sock).
 /// Clientes: o script dos hooks do Cursor (uma linha e fecha) e a extensão ponte (fica ligada).
 /// Protocolo: uma mensagem JSON por linha.
 final class BridgeServer {

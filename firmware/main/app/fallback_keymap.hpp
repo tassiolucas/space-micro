@@ -4,7 +4,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
-namespace pk {
+namespace sm {
 enum Mod : uint8_t { Ctrl = 0x01, Shift = 0x02, Opt = 0x04, Cmd = 0x08 };
 struct Chord { uint8_t mod = 0, key = 0; };
 namespace usage {

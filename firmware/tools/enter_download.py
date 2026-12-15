@@ -3,7 +3,7 @@
 import argparse
 import time
 
-# Factory / Codex compat identity and Projeto Keyboard identity.
+# Factory / Codex compat identity and Space Micro identity.
 APP_IDS = {(0x303A, 0x8360), (0x303A, 0x8362)}
 ROM_ID = (0x303A, 0x1001)
 

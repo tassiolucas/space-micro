@@ -39,7 +39,7 @@ int access(uint16_t,uint16_t,ble_gatt_access_ctxt* ctx,void* argument) {
     auto field=static_cast<Attribute>(reinterpret_cast<uintptr_t>(argument));
     bool reading=ctx->op==BLE_GATT_ACCESS_OP_READ_CHR||ctx->op==BLE_GATT_ACCESS_OP_READ_DSC;
     if(reading) {
-        static const uint8_t info[]={0x11,0x01,0,0x02},pnp[]={2,uint8_t(pk::usb_vid&0xFF),uint8_t(pk::usb_vid>>8),uint8_t(pk::usb_pid&0xFF),uint8_t(pk::usb_pid>>8),1,1};
+        static const uint8_t info[]={0x11,0x01,0,0x02},pnp[]={2,uint8_t(sm::usb_vid&0xFF),uint8_t(sm::usb_vid>>8),uint8_t(sm::usb_pid&0xFF),uint8_t(sm::usb_pid>>8),1,1};
         static const uint8_t kref[]={1,1},viref[]={6,1},voref[]={6,2};
         static const uint8_t empty[63]{};
         switch(field) {
@@ -52,7 +52,7 @@ int access(uint16_t,uint16_t,ble_gatt_access_ctxt* ctx,void* argument) {
             case VendorInRef:return append(ctx->om,viref,2);
             case VendorOutRef:return append(ctx->om,voref,2);
             case Pnp:return append(ctx->om,pnp,sizeof(pnp));
-            case Manufacturer:return append(ctx->om,pk::manufacturer,std::strlen(pk::manufacturer));
+            case Manufacturer:return append(ctx->om,sm::manufacturer,std::strlen(sm::manufacturer));
             case Version:return append(ctx->om,BASIC_VERSION,std::strlen(BASIC_VERSION));
             case Battery:{uint8_t b=battery;return append(ctx->om,&b,1);}
             default:return BLE_ATT_ERR_READ_NOT_PERMITTED;
@@ -114,7 +114,7 @@ void advertise() {
     ble_hs_adv_fields fields{};fields.flags=BLE_HS_ADV_F_DISC_GEN|BLE_HS_ADV_F_BREDR_UNSUP;
     fields.appearance=0x03C1;fields.appearance_is_present=1;
     fields.uuids16=&hid_uuid;fields.num_uuids16=1;fields.uuids16_is_complete=1;
-    const char* name=pk::ble_name;fields.name=reinterpret_cast<const uint8_t*>(name);fields.name_len=std::strlen(name);fields.name_is_complete=1;
+    const char* name=sm::ble_name;fields.name=reinterpret_cast<const uint8_t*>(name);fields.name_len=std::strlen(name);fields.name_is_complete=1;
     if(ble_gap_adv_set_fields(&fields)) {ESP_LOGE("basic_ble","advertising fields failed");return;}
     ble_gap_adv_params params{};params.conn_mode=BLE_GAP_CONN_MODE_UND;params.disc_mode=BLE_GAP_DISC_MODE_GEN;
     int rc=ble_gap_adv_start(BLE_OWN_ADDR_RANDOM,nullptr,BLE_HS_FOREVER,&params,gap,nullptr);
@@ -182,7 +182,7 @@ void host(void*) {nimble_port_run();nimble_port_freertos_deinit();}
 }
 esp_err_t ble_begin(Receive receive) {
     receiver=receive;esp_err_t err=nimble_port_init();if(err!=ESP_OK)return err;
-    ble_svc_gap_init();ble_svc_gatt_init();ble_svc_gap_device_name_set(pk::ble_name);ble_svc_gap_device_appearance_set(0x03C1);
+    ble_svc_gap_init();ble_svc_gatt_init();ble_svc_gap_device_name_set(sm::ble_name);ble_svc_gap_device_appearance_set(0x03C1);
     ble_hs_cfg.sync_cb=sync;ble_hs_cfg.sm_io_cap=BLE_HS_IO_NO_INPUT_OUTPUT;
     ble_hs_cfg.sm_bonding=1;ble_hs_cfg.sm_sc=1;
     ble_hs_cfg.sm_our_key_dist=BLE_SM_PAIR_KEY_DIST_ENC|BLE_SM_PAIR_KEY_DIST_ID;
