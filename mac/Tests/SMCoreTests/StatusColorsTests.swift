@@ -158,7 +158,7 @@ final class PerModelEffortTests: XCTestCase {
     func testTrackerResetsWhenTwoModelsShareTheParameterIdButNotTheLevels() {
         var t = EffortTracker()
         t.setSupport(.known(EffortParameter(id: "effort", values: ["low", "medium", "high", "xhigh"])))
-        t.observe(parameterValue: "xhigh", now: 0)
+        t.controller.observe(3, now: 0)
         XCTAssertEqual(t.currentValue, "xhigh")
         t.setSupport(.known(EffortParameter(id: "effort", values: ["low", "medium", "high"])))
         XCTAssertNil(t.currentValue)
