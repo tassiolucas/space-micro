@@ -1,0 +1,6 @@
+---
+description: Space Micro project context; read AGENTS.md before any task.
+alwaysApply: true
+---
+
+Antes de qualquer tarefa, leia `AGENTS.md` na raiz do repositório (contexto, decisões do dono, regras de segurança da flash, comandos e divergências em aberto). Não duplique conteúdo aqui.
