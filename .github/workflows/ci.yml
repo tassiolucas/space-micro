@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: Mac app (build, test, bundle)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain versions
+        run: |
+          swift --version
+          xcodebuild -version
+      - uses: actions/cache@v4
+        with:
+          path: mac/.build
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('mac/Package.swift', 'mac/Package.resolved') }}
+          restore-keys: swiftpm-${{ runner.os }}-
+      - name: Build
+        working-directory: mac
+        run: |
+          set -o pipefail
+          swift build 2>&1 | tee "$RUNNER_TEMP/swift-build.log"
+      - name: Test
+        working-directory: mac
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee "$RUNNER_TEMP/swift-test.log"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - name: Build unsigned app bundle (ad-hoc signature)
+        working-directory: mac
+        run: |
+          set -o pipefail
+          SIGN_IDENTITY=- ./scripts/build-app.sh 2>&1 | tee "$RUNNER_TEMP/build-app.log"
+          ditto -c -k --keepParent "build/Space Micro.app" "$RUNNER_TEMP/SpaceMicro-app.zip"
+      - name: Upload app
+        uses: actions/upload-artifact@v4
+        with:
+          name: space-micro-app-adhoc
+          path: ${{ runner.temp }}/SpaceMicro-app.zip
+          if-no-files-found: error
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-logs
+          path: |
+            ${{ runner.temp }}/swift-build.log
+            ${{ runner.temp }}/swift-test.log
+            ${{ runner.temp }}/build-app.log
+          if-no-files-found: ignore
+
+  extension:
+    name: Cursor extension
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - run: node --check cursor-extension/extension.js
+      - run: node --test "cursor-extension/test/*.test.js"
+      - name: Package .vsix
+        run: ./cursor-extension/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: space-micro-bridge-vsix
+          path: cursor-extension/space-micro-bridge.vsix
+          if-no-files-found: error
+
+  firmware-host-tests:
+    name: Firmware host tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python tool tests
+        run: python firmware/tests/tools_test.py
+      - name: Fetch cJSON (same library ESP-IDF bundles)
+        run: |
+          git clone --depth 1 --branch v1.7.18 https://github.com/DaveGamble/cJSON.git "$RUNNER_TEMP/cJSON"
+          mkdir -p "$RUNNER_TEMP/idf/components/json"
+          ln -s "$RUNNER_TEMP/cJSON" "$RUNNER_TEMP/idf/components/json/cJSON"
+      - name: C++ host tests
+        run: python firmware/tests/run.py --idf-path "$RUNNER_TEMP/idf"
