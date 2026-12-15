@@ -4,7 +4,7 @@ Responda em **português (Brasil)**. O dono é o Tássio, dev Android/iOS. Ele q
 
 ## Estado atual (14/12/2026)
 
-- `firmware/` — ESP-IDF **5.5.4**, derivado do **AI Micro Basic 0.1.0** (MIT, do fabricante 虾米实验室 / Xiami Lab). Compila com `-Werror`. Binários prontos em `firmware/dist/` (SHA256SUMS conferido). **Ainda não foi gravado nem testado no aparelho.**
+- `firmware/` — ESP-IDF **5.5.4**, derivado do **AI Micro Basic 0.1.0** (MIT, do fabricante 虾米实验室 / Xiami Lab). Compila com `-Werror`. Binários prontos em `firmware/dist/` (SHA256SUMS conferido). **Gravado no aparelho em 14/12/2026** (MAC `7C:4F:AD:0E:C3:AC`; backup original em `firmware/device-backups/20261214-210131-7C4FAD0EC3AC/`). Testado no Windows com `pk_cli.py monitor`: 13 teclas, clique do knob, joystick e touch OK; sentido do knob corrigido (`972c15e`) e conferido no aparelho. Fallback sem heartbeat ainda não testado.
 - `mac/` — Swift Package: `PKCore` (lógica pura, 13 testes passando no Linux) + `ProjetoKeyboard` (app de barra de menus: IOKit HID, CGEvent, Acessibilidade, socket Unix). **O app nunca foi compilado no macOS**: espere pequenos ajustes de API no primeiro `swift build`.
 - `cursor-extension/` — extensão ponte em JS puro. `package.sh` gera o `.vsix` (o `.vsix` está fora do Git).
 - `tools/pk_cli.py` — testa o teclado por HID (`pip install hidapi`): `list`, `monitor`, `demo`, `beep`, `status`.

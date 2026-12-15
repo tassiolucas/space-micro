@@ -32,7 +32,7 @@
 
 Itens que só dá para confirmar com o teclado e o Mac na mão:
 
-1. [ ] `pk_cli.py monitor`: as 13 teclas, o knob (sentido horário = `+1`), o clique e as 4 direções aparecem certos. Se o knob estiver invertido, use `"invertEncoder": true`.
+1. [x] `pk_cli.py monitor`: as 13 teclas, o knob (sentido horário = `+1`), o clique e as 4 direções aparecem certos. Se o knob estiver invertido, use `"invertEncoder": true`.
 2. [ ] Sem heartbeat, depois de ~3 s o teclado manda atalhos (ex.: ✓ = Cmd+Enter).
 3. [ ] Bluetooth: parear "Projeto Keyboard" no Mac e o app enxerga o canal vendor (o macOS junta as coleções HID num handle só).
 4. [ ] **Abas do Cursor**: Diagnóstico → *Exportar árvore de Acessibilidade*. Conferir se as abas de chat aparecem como `TAB` e o texto em `[...]` contém algum `tabHints`. Se não, ajustar `tabHints`.
