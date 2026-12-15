@@ -22,6 +22,8 @@ final class AppModel: ObservableObject {
 
     let keyboard = HIDKeyboard()
     let bridge = BridgeServer()
+    let store = CursorStore()
+    private let storeQueue = DispatchQueue(label: "space-micro.cursor-store", qos: .utility)
     lazy var ax = CursorAX(bundleIDs: config.cursorBundleIDs)
 
     private var interpreter = InputInterpreter()
@@ -32,10 +34,14 @@ final class AppModel: ObservableObject {
     private var helloID = 1
     private var lastHello: Int64 = 0
     private var lastAXPoll: Int64 = 0
+    private var lastSnapshotAt: Int64 = 0
+    private var snapshotInFlight = false
     private var lastLightsPush: Int64 = 0
     private var lightsDirty = true
-    private var selectedTitle: String?
-    private var lastHookAt: [String: Int64] = [:]
+    /// Last read of Cursor's state.vscdb (headers + selected agent). Kept when a read fails.
+    private var snapshot = CursorSnapshot.empty
+    private var lastHook: (id: String, at: Int64)?
+    private static let hookWindowMs: Int64 = 10_000
     private var timer: Timer?
 
     private func now() -> Int64 { Int64(ProcessInfo.processInfo.systemUptime * 1000) }
@@ -104,22 +110,57 @@ final class AppModel: ObservableObject {
         if t - lastAXPoll >= 700 {
             lastAXPoll = t
             accessibilityOK = AXIsProcessTrusted()
-            if accessibilityOK, ax.isFrontmost { pollCursor() }
         }
+        if t - lastSnapshotAt >= 2000 { refreshSnapshot() }
         if device != nil, lightsDirty || t - lastLightsPush >= 2000 { pushLights(now: t) }
     }
 
-    private func pollCursor() {
-        let title = ax.selectedChatTitle()
-        guard title != selectedTitle else { return }
-        selectedTitle = title
+    // MARK: - Cursor database (conversation titles and selection)
+
+    /// Reads state.vscdb off the main thread and delivers the snapshot on the main thread.
+    private func readSnapshot(_ done: @escaping (CursorSnapshot) -> Void) {
+        let store = self.store
+        storeQueue.async {
+            let snap = store.snapshot()
+            DispatchQueue.main.async { done(snap) }
+        }
+    }
+
+    private func refreshSnapshot() {
+        guard !snapshotInFlight else { return }
+        snapshotInFlight = true
+        lastSnapshotAt = now()
+        readSnapshot { [weak self] snap in
+            self?.snapshotInFlight = false
+            self?.adopt(snap)
+        }
+    }
+
+    /// Takes a fresh snapshot: refreshes slot titles and follows the conversation selected in Cursor.
+    private func adopt(_ snap: CursorSnapshot) {
+        if let error = snap.error {
+            if error != snapshot.error { note("Banco do Cursor: \(error)") }
+            snapshot.error = error  // keep the last good headers/selection
+            return
+        }
+        let previous = snapshot.selectedAgent
+        snapshot = snap
         var s = slots
-        s.selectedTabChanged(title: title)
-        // Renomeação automática: a conversa com hook recente é a da aba em foco.
-        if let title, let latest = lastHookAt.max(by: { $0.value < $1.value }), now() - latest.value < 4000 {
-            s.retitle(conversationID: latest.key, to: title)
+        s.reconcile(with: snap.headers)
+        if ax.isFrontmost, snap.selectedAgent != previous, let sel = snap.selectedAgent {
+            s.selectedConversationChanged(id: sel, title: snap.headers.first(where: { $0.id == sel })?.displayTitle)
         }
         update(s)
+    }
+
+    /// Which conversation is focused right now (see FocusResolver for the order of sources).
+    private func resolveFocus(_ fresh: CursorSnapshot, exhaustive: Bool = false) -> FocusResolution {
+        let base = fresh.error == nil ? fresh : snapshot
+        let hookID: String? = lastHook.flatMap { now() - $0.at <= Self.hookWindowMs ? $0.id : nil }
+        let ax = self.ax
+        let axAllowed = accessibilityOK
+        return FocusResolver.resolve(headers: base.headers, selectedAgent: base.selectedAgent, recentHookID: hookID,
+                                     axTitle: { axAllowed ? ax.selectedChatTitle() : nil }, exhaustive: exhaustive)
     }
 
     private func update(_ s: SlotManager) {
@@ -188,42 +229,79 @@ final class AppModel: ObservableObject {
 
     // MARK: - Slots
 
+    /// Long press: binds the focused conversation to the key, or unbinds it if it is already there.
     private func bind(_ i: Int) {
-        var s = slots
-        let title = accessibilityOK ? ax.selectedChatTitle() : nil
-        if let title, s.slots[i].title == title {
-            s.unbind(i)  // toque longo na mesma aba = desvincular
-            beep(600, 120)
-            note("Tecla \(i + 1) desvinculada")
-        } else {
-            s.bind(i, title: title)
-            beep(2000, 60)
-            note(title.map { "Tecla \(i + 1) → \"\($0)\"" } ?? "Tecla \(i + 1) vinculada (aba será aprendida no próximo prompt)")
+        readSnapshot { [weak self] snap in
+            guard let self else { return }
+            self.adopt(snap)
+            guard let conversation = self.resolveFocus(snap).conversation else {
+                self.beep(400, 80)
+                self.note("Não identifiquei a conversa em foco. Veja Diagnóstico > Qual conversa está em foco?")
+                return
+            }
+            var s = self.slots
+            switch s.toggle(i, with: conversation) {
+            case .unbound:
+                self.beep(600, 120)
+                self.note("Tecla \(i + 1) desvinculada")
+            case .bound:
+                self.beep(2000, 60)
+                self.note("Tecla \(i + 1) → \"\(conversation.title ?? ConversationTitle.placeholder)\" (\(conversation.source.label))")
+            case .ignored:
+                break
+            }
+            self.update(s)
         }
-        update(s)
     }
 
     private func focus(_ i: Int) {
-        guard slots.slots[i].status != .unbound else { beep(400, 80); return }
+        let slot = slots.slots[i]
+        guard slot.status != .unbound else { beep(400, 80); return }
         ax.activate()
-        var ok = false
-        if let title = slots.slots[i].title { ok = ax.focusTab(title: title) }
-        if !ok { beep(400, 80); note("Não achei a aba \"\(slots.slots[i].title ?? "?")\" no Cursor") }
         var s = slots
         s.focused(i)
         update(s)
+        openConversation(id: slot.conversationID, title: slot.title) { [weak self] ok, how in
+            guard let self else { return }
+            if ok { self.note("Tecla \(i + 1): \(how)") }
+            else {
+                self.beep(400, 80)
+                self.note("Não consegui abrir \"\(slot.title ?? ConversationTitle.placeholder)\" no Cursor")
+            }
+        }
+    }
+
+    /// Bridge extension first (`openComposerFromNotification`, then `openComposer`), then the
+    /// Accessibility tab title. The completion gets (opened, how).
+    private func openConversation(id: String?, title: String?, completion: @escaping (Bool, String) -> Void) {
+        let viaAccessibility: () -> Void = { [weak self] in
+            if let self, let title, self.accessibilityOK, self.ax.focusTab(title: title) {
+                completion(true, "aba focada pela Acessibilidade")
+            } else {
+                completion(false, "")
+            }
+        }
+        guard let id else { viaAccessibility(); return }
+        bridge.execute(command: "composer.openComposerFromNotification", args: [["composerId": id]]) { [weak self] ok, _ in
+            if ok { completion(true, "conversa aberta pela extensão"); return }
+            guard let self else { viaAccessibility(); return }
+            self.bridge.execute(command: "composer.openComposer", args: [id]) { ok2, _ in
+                if ok2 { completion(true, "conversa aberta pela extensão (openComposer)") } else { viaAccessibility() }
+            }
+        }
     }
 
     // MARK: - Hooks
 
     private func hook(_ obj: [String: Any]) {
         guard let event = HookEvent.parse(obj) else { return }
-        if let c = event.conversationID { lastHookAt[c] = now() }
+        if let c = event.conversationID { lastHook = (c, now()) }
         var s = slots
-        let title = ax.isFrontmost && accessibilityOK ? ax.selectedChatTitle() : selectedTitle
-        if let i = s.apply(event, selectedTitle: title) {
+        let focusedID = ax.isFrontmost ? snapshot.selectedAgent : nil
+        if let i = s.apply(event, focusedID: focusedID) {
             if event.event == "stop", s.slots[i].status == .done { beep(1800, 50) }
         }
+        if event.event == "stop" || event.event == "beforeSubmitPrompt" { lastSnapshotAt = 0 }  // refresh titles soon
         update(s)
     }
 
@@ -306,6 +384,29 @@ final class AppModel: ObservableObject {
         let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop/cursor-ax-tree.txt")
         do { try ax.dumpTree(to: url); NSWorkspace.shared.open(url); note("Árvore salva em \(url.path)") }
         catch { note("Erro: \(error.localizedDescription)") }
+    }
+
+    /// Diagnóstico: mostra (e copia) qual conversa o app considera em foco, e por qual fonte.
+    func diagnoseFocus() {
+        readSnapshot { [weak self] snap in
+            guard let self else { return }
+            self.adopt(snap)
+            let base = snap.error == nil ? snap : self.snapshot
+            var report = self.resolveFocus(snap, exhaustive: true).report
+            report += "\n\nBanco: \(self.store.path)\nConversas lidas: \(base.headers.count)"
+            if let e = snap.error { report += "\nErro de leitura: \(e)" }
+            report += "\nCursor em primeiro plano: \(self.ax.isFrontmost ? "sim" : "não")"
+            report += "\nExtensão ponte: \(self.extensionConnected ? "conectada" : "desconectada")"
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(report, forType: .string)
+            self.note("Diagnóstico de foco copiado para a área de transferência")
+            let alert = NSAlert()
+            alert.messageText = "Conversa em foco no Cursor"
+            alert.informativeText = report + "\n\n(Copiado para a área de transferência.)"
+            alert.addButton(withTitle: "OK")
+            NSApp.activate()
+            alert.runModal()
+        }
     }
 
     func discoverCommands() {

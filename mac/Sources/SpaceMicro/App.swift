@@ -70,13 +70,13 @@ struct MenuView: View {
 
     private var slotsList: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Agentes (toque longo vincula a aba em foco)").font(.caption).foregroundStyle(.secondary)
+            Text("Agentes (toque longo vincula a conversa em foco)").font(.caption).foregroundStyle(.secondary)
             ForEach(0..<6, id: \.self) { i in
                 let slot = model.slots.slots[i]
                 HStack {
                     Circle().fill(color(slot.status)).frame(width: 9, height: 9)
                     Text("\(i + 1)").monospacedDigit().foregroundStyle(.secondary)
-                    Text(slot.title ?? (slot.status == .unbound ? "—" : "(aba ainda sem título)")).lineLimit(1)
+                    Text(slot.status == .unbound ? "—" : (slot.title ?? ConversationTitle.placeholder)).lineLimit(1)
                     Spacer()
                     Text(statusText(slot.status)).font(.caption).foregroundStyle(.secondary)
                     if slot.status != .unbound {
@@ -113,6 +113,7 @@ struct MenuView: View {
                 Button("Recarregar") { model.reloadConfig() }
             }
             Menu("Diagnóstico") {
+                Button("Qual conversa está em foco? (copia o resultado)") { model.diagnoseFocus() }
                 Button("Exportar árvore de Acessibilidade do Cursor") { model.exportAXTree() }
                 Button("Listar comandos do Cursor (via extensão)") { model.discoverCommands() }
                 Button("Bipar teclado") { model.beep(2200, 120) }

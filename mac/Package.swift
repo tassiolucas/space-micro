@@ -17,6 +17,7 @@ targets.append(.executableTarget(
     linkerSettings: [
         .linkedFramework("IOKit"), .linkedFramework("AppKit"),
         .linkedFramework("ApplicationServices"), .linkedFramework("ServiceManagement"),
+        .linkedLibrary("sqlite3"),
     ]
 ))
 products.append(.executable(name: "SpaceMicro", targets: ["SpaceMicro"]))

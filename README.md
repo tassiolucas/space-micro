@@ -4,7 +4,7 @@ Firmware próprio + app de barra de menus do macOS para usar o **AI Micro** (clo
 
 | Controle | O que faz no Cursor |
 |---|---|
-| 6 teclas de agente (fileira de cima) | **Toque longo** vincula a tecla à aba de chat em foco (toque longo de novo na mesma aba desvincula). **Toque curto** volta para aquela aba. O LED mostra o status: azul pulsando = rodando, verde pulsando = terminou (não visto), verde fraco = visto, vermelho = erro, branco fraco = parado. |
+| 6 teclas de agente (fileira de cima) | **Toque longo** vincula a tecla à conversa do agente em foco (toque longo de novo na mesma conversa desvincula; o título mostrado é o real, lido do banco do Cursor). **Toque curto** volta para aquela conversa. O LED mostra o status: azul pulsando = rodando, verde pulsando = terminou (não visto), verde fraco = visto, vermelho = erro, branco fraco = parado. |
 | Knob (girar) | Percorre a sua lista de modelos (do mais leve ao mais pesado). O anel de LEDs da base mostra o nível. Aplica no Cursor quando você para de girar. |
 | Knob (clicar) | Confirmar / Enter. |
 | Joystick | **Automático**: com lista/menu/pergunta aberta = setas; senão cima/baixo rola a conversa. Segure o **touch** para forçar setas. |
