@@ -13,7 +13,7 @@ struct SlotsListView: View {
                 HStack(spacing: 8) {
                     Text(String(format: "AG%02d", i)).font(.caption.weight(.semibold)).foregroundStyle(PlasterTheme.ink3)
                         .frame(width: 36, alignment: .leading)
-                    Circle().fill(PlasterTheme.color(ConfigStrings.slotStatusRGB(slot.status))).frame(width: 8, height: 8)
+                    LEDDot(light: app.lightFrame.agents[i])
                     Text(slot.status == .unbound ? "—" : (slot.title ?? ConversationTitle.placeholder))
                         .font(.callout).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 4)

@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import SMCore
 
@@ -9,10 +10,13 @@ final class ConfigViewModel: ObservableObject {
     @Published var renaming = false
     @Published var renameText = ""
     let app: AppModel
+    private var appChanges: AnyCancellable?
 
     init(app: AppModel) {
         self.app = app
         self.editor = ProfileEditor(set: app.profiles, editing: app.activeProfile)
+        // The device view renders live state (light frame, slots): re-render whenever the app changes.
+        appChanges = app.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
     }
 
     // MARK: Derived state
@@ -33,17 +37,13 @@ final class ConfigViewModel: ObservableObject {
             ideName: app.activeIDEName)
     }
 
-    /// Lights as the device shows them now (live status, effort and mode colours).
-    func ledRGB(for control: ControlID) -> UInt32? {
+    /// Light of a control exactly as the keyboard shows it now (the frame the app sends to the device).
+    func light(for control: ControlID) -> LightSpec {
+        let frame = app.lightFrame
         switch control {
-        case .ring: return profile.ringRGB ?? app.modeRGB
-        case .key(let i) where i < 6:
-            let light = KeyLights.agentLights(profile: profile, slots: app.slots, colors: app.config.statusColors)[i]
-            return light.effect == 0 ? nil : light.rgb
-        case .key(let i):
-            guard let a = profile.assignment(forKey: i) else { return nil }
-            return KeyLights.commandRGB(a, effortRGB: app.effortRGB, modeRGB: app.modeRGB)
-        default: return nil
+        case .ring: return frame.ring
+        case .key(let i): return frame.key(i)
+        default: return .off
         }
     }
 

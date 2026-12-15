@@ -138,7 +138,7 @@ struct InspectorView: View {
             section(ConfigStrings.boundConversation) {
                 RaisedCard {
                     HStack(spacing: 10) {
-                        Circle().fill(PlasterTheme.color(ConfigStrings.slotStatusRGB(s.status))).frame(width: 9, height: 9)
+                        LEDDot(light: app.lightFrame.agents[slot], size: 9)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(s.status == .unbound ? ConfigStrings.freeSlot : (s.title ?? ConversationTitle.placeholder))
                                 .lineLimit(2).fontWeight(.medium)
