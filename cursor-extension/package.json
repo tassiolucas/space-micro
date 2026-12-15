@@ -2,18 +2,51 @@
   "name": "space-micro-bridge",
   "displayName": "Space Micro Bridge",
   "description": "Ponte entre o Cursor e o app Space Micro (teclado AI Micro): executa comandos e informa o estado.",
-  "version": "0.3.0",
+  "version": "0.3.1",
+  "icon": "icon.png",
   "publisher": "tassiolucas",
   "license": "MIT",
-  "repository": { "type": "git", "url": "https://github.com/tassiolucas/space-micro" },
-  "engines": { "vscode": "^1.80.0" },
-  "categories": ["Other"],
-  "activationEvents": ["onStartupFinished"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tassiolucas/space-micro"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "main": "./extension.js",
   "contributes": {
     "commands": [
-      { "command": "spaceMicro.reconnect", "title": "Space Micro: Reconectar ao app" },
-      { "command": "spaceMicro.listCommands", "title": "Space Micro: Listar comandos de chat/agente" }
+      {
+        "command": "spaceMicro.reconnect",
+        "title": "Space Micro: Reconectar ao app"
+      },
+      {
+        "command": "spaceMicro.listCommands",
+        "title": "Space Micro: Listar comandos de chat/agente"
+      }
     ]
+  },
+  "homepage": "https://github.com/tassiolucas/space-micro#readme",
+  "bugs": {
+    "url": "https://github.com/tassiolucas/space-micro/issues"
+  },
+  "keywords": [
+    "cursor",
+    "keyboard",
+    "macro pad",
+    "ai micro",
+    "space micro",
+    "agents",
+    "hardware"
+  ],
+  "galleryBanner": {
+    "color": "#0B0B10",
+    "theme": "dark"
   }
 }
