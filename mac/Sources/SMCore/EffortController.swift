@@ -10,9 +10,13 @@ import Foundation
 ///   turn becomes one burst to the final level.
 /// - A planned burst is "in flight" until delivery is reported; new detents during that time only
 ///   move `target`, and the next burst is planned from the updated `applied`.
-/// - After delivery, database readings are ignored for `settleMs`, then the first reading is
-///   compared with `applied`: equal = confirmed; different = re-plan (at most `maxRetries`),
-///   then the reading is adopted as the truth.
+/// - After delivery, database readings (sampled at least `settleMs` after the ack) are compared
+///   with `applied`: equal = confirmed. A *different* reading is only acted on once it stayed the
+///   same for `stableMs` (`staleStableMs` when it equals the level before the burst, which is what
+///   a lagging database looks like): then re-plan (at most `maxRetries`), then adopt the reading.
+///   Acting on a single lagging reading would press the same burst twice.
+/// - A delivery whose answer never came (`deliveryUnknown`) may or may not have run: the controller
+///   forgets `applied` and re-reads it before planning anything else, never replaying the burst.
 ///
 /// Levels are 0-based indices into the parameter values. `EffortController.unset` (-1) means
 /// Cursor has no stored value: its next press goes to the first level.
@@ -21,7 +25,9 @@ public struct EffortController: Equatable, Sendable {
     public static let unset = -1
     public static let coalesceMs: Int64 = 180
     public static let settleMs: Int64 = 800
-    public static let verifyTimeoutMs: Int64 = 3500
+    public static let verifyTimeoutMs: Int64 = 6000
+    public static let stableMs: Int64 = 500
+    public static let staleStableMs: Int64 = 1500
     public static let unknownTimeoutMs: Int64 = 2500
     public static let maxRetries = 2
 
@@ -64,6 +70,14 @@ public struct EffortController: Equatable, Sendable {
     private var settleUntil: Int64 = 0
     private var verifyDeadline: Int64 = 0
     private var awaiting = false
+    /// A delivery got no answer: `applied` is unknown until a stable reading says where Cursor is.
+    private var resyncing = false
+    /// Level before the bursts still waiting for verification (what a lagging database reports).
+    private var baseline: Int?
+    private var candidate: Int?
+    private var candidateSince: Int64 = 0
+    /// Why the last `observe` did not act (for the trace log); empty when it did.
+    public private(set) var lastNote = ""
 
     public init(levels: Int = 0) { self.levels = max(0, levels) }
 
@@ -73,7 +87,7 @@ public struct EffortController: Equatable, Sendable {
         return i
     }
 
-    public var isBusy: Bool { target != nil || inFlight > 0 || awaiting || pendingSteps != 0 }
+    public var isBusy: Bool { target != nil || inFlight > 0 || awaiting || resyncing || pendingSteps != 0 }
 
     /// Forgets everything (another conversation or model parameter).
     public mutating func reset(levels: Int) { self = EffortController(levels: levels) }
@@ -121,9 +135,27 @@ public struct EffortController: Equatable, Sendable {
         guard sent > 0 else { return }
         let ok = min(max(0, succeeded), sent)
         if ok == 0 { retries += 1 }
+        if !awaiting { baseline = applied }
         if ok > 0, let a = applied { applied = advance(a, by: ok) }
         awaiting = true
+        candidate = nil
         settleUntil = now + Self.settleMs
+        verifyDeadline = now + Self.verifyTimeoutMs
+    }
+
+    /// The planned burst got no answer (timeout): the presses may or may not have run, so the burst
+    /// is never replayed. `applied` becomes unknown and is re-read (stable reading) before anything
+    /// else is planned; the knob's `target` is kept.
+    public mutating func deliveryUnknown(now: Int64) {
+        guard inFlight > 0 else { return }
+        inFlight = 0
+        retries += 1
+        applied = nil
+        awaiting = false
+        resyncing = true
+        baseline = nil
+        candidate = nil
+        settleUntil = now + Self.settleMs + Self.staleStableMs
         verifyDeadline = now + Self.verifyTimeoutMs
     }
 
@@ -138,19 +170,29 @@ public struct EffortController: Equatable, Sendable {
     /// True when a database reading would be useful (and trusted) right now.
     public func wantsReading(now: Int64) -> Bool {
         guard inFlight == 0 else { return false }
-        if awaiting { return now >= settleUntil }
+        if awaiting || resyncing { return now >= settleUntil }
         return applied == nil && pendingSteps != 0
     }
 
     /// A reading of Cursor's level: nil = unreadable, `unset` = readable but no stored value.
-    public mutating func observe(_ reading: Int?, now: Int64) -> Observation {
-        guard let r = reading, r >= Self.unset, r < levels, inFlight == 0 else { return .ignored }
-        guard now - lastDetentAt >= Self.coalesceMs else { return .ignored }
-        if awaiting {
-            guard now >= settleUntil else { return .ignored }
-            return verify(r)
+    /// `takenAt` is when the database was sampled (defaults to `now`): a sample taken before the
+    /// settle window ended says nothing about the burst, even if it is handled later.
+    public mutating func observe(_ reading: Int?, now: Int64, takenAt: Int64? = nil) -> Observation {
+        lastNote = ""
+        guard let r = reading, r >= Self.unset, r < levels else { lastNote = "unreadable"; return .ignored }
+        guard inFlight == 0 else { lastNote = "presses in flight"; return .ignored }
+        guard now - lastDetentAt >= Self.coalesceMs else { lastNote = "knob still turning"; return .ignored }
+        let sampled = takenAt ?? now
+        if resyncing {
+            guard sampled >= settleUntil else { lastNote = "resync: sampled before settle ends"; return .ignored }
+            guard isStable(r, now: now, needed: Self.stableMs) else { return .ignored }
+            return resync(to: r)
         }
-        if let t = target, t != applied { return .ignored }   // a burst is still planned
+        if awaiting {
+            guard sampled >= settleUntil else { lastNote = "settling: sampled before settle ends"; return .ignored }
+            return verify(r, now: now)
+        }
+        if let t = target, t != applied { lastNote = "burst still planned"; return .ignored }
         if applied == nil {
             applied = r
             let steps = pendingSteps
@@ -165,12 +207,39 @@ public struct EffortController: Equatable, Sendable {
         return .unchanged
     }
 
-    private mutating func verify(_ r: Int) -> Observation {
-        awaiting = false
+    /// True once `r` was read unchanged for `needed` ms (the first sighting starts the count).
+    private mutating func isStable(_ r: Int, now: Int64, needed: Int64) -> Bool {
+        if candidate != r {
+            candidate = r
+            candidateSince = now
+            lastNote = "mismatch: first sighting, waiting for a stable reading"
+            return false
+        }
+        guard now - candidateSince >= needed else {
+            lastNote = "mismatch: stable for \(now - candidateSince) ms of \(needed)"
+            return false
+        }
+        return true
+    }
+
+    private mutating func resync(to r: Int) -> Observation {
+        resyncing = false
+        candidate = nil
+        applied = r
+        if target == r { target = nil; retries = 0; return .confirmed }
+        if target != nil, retries > Self.maxRetries { target = nil; retries = 0; return .gaveUp(r) }
+        return .adopted(r)
+    }
+
+    private mutating func verify(_ r: Int, now: Int64) -> Observation {
         if r == applied {
+            finishVerification()
             if target == applied { target = nil; retries = 0 }
             return .confirmed
         }
+        let needed = r == baseline ? Self.staleStableMs : Self.stableMs
+        guard isStable(r, now: now, needed: needed) else { return .ignored }
+        finishVerification()
         applied = r
         if target == r { target = nil; retries = 0; return .confirmed }
         if target != nil, retries < Self.maxRetries { retries += 1; return .retry }
@@ -179,11 +248,23 @@ public struct EffortController: Equatable, Sendable {
         return .gaveUp(r)
     }
 
+    private mutating func finishVerification() {
+        awaiting = false
+        baseline = nil
+        candidate = nil
+    }
+
     /// Time-based housekeeping: gives up waiting for a reading that never comes.
     public mutating func tick(now: Int64) -> Tick {
         if awaiting, inFlight == 0, now >= verifyDeadline {
-            awaiting = false
+            finishVerification()
             if target == applied { target = nil }
+            return .verificationTimedOut
+        }
+        if resyncing, inFlight == 0, now >= verifyDeadline {
+            resyncing = false
+            candidate = nil
+            target = nil
             return .verificationTimedOut
         }
         if applied == nil, pendingSteps != 0, now - lastDetentAt >= Self.unknownTimeoutMs {

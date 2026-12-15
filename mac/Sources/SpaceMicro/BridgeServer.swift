@@ -15,6 +15,7 @@ final class BridgeServer {
         var buffer = Data()
         var isExtension = false
         var capabilities: Set<String> = []
+        var version = ""
         init(fd: Int32) { self.fd = fd }
     }
     private var clients: [Int32: Client] = [:]
@@ -22,6 +23,9 @@ final class BridgeServer {
     private var pending: [Int: ([String: Any]) -> Void] = [:]
 
     var extensionConnected: Bool { clients.values.contains { $0.isExtension } }
+
+    /// Version the connected extension announced in its hello ("" when none or unknown).
+    var extensionVersion: String { clients.values.first { $0.isExtension }?.version ?? "" }
 
     /// The connected extension can run `cycleN` (extension 0.2.0 or newer; older ones ignore it).
     var supportsCycleN: Bool { clients.values.contains { $0.isExtension && $0.capabilities.contains("cycleN") } }
@@ -96,6 +100,7 @@ final class BridgeServer {
             if obj["client"] as? String == "cursor-extension" {
                 c.isExtension = true
                 c.capabilities = Set(obj["capabilities"] as? [String] ?? [])
+                c.version = obj["version"] as? String ?? ""
                 onExtension?(true)
             }
         case "result":
@@ -123,13 +128,34 @@ final class BridgeServer {
         } fail: { completion?(false, "extensão ponte não conectada") }
     }
 
+    /// The extension's answer to a `cycleN` request.
+    struct CycleReply {
+        /// Runs that finished (a partial count is possible).
+        let done: Int
+        /// "timeout" means the answer never came: the commands may or may not have run.
+        /// "expired" means the extension skipped the request because the app had given up on it.
+        let error: String?
+        /// The command that ran (reported by the extension).
+        let command: String?
+        /// Time from sending the request to the answer, as the app saw it.
+        let latencyMs: Int
+        /// The answer is late or the request was dropped for being late: treat the delivery as unknown.
+        var timedOut: Bool { error == "timeout" || error == "expired" }
+    }
+
     /// Runs the first available command `count` times back to back inside Cursor (no focus needed).
-    /// `completion` gets how many runs finished (a partial count is possible) and the error, if any.
-    /// "timeout" means the answer never came: the commands may or may not have run.
-    func cycle(commands: [String], count: Int, completion: @escaping (Int, String?) -> Void) {
-        request(["type": "cycleN", "commands": commands, "count": count]) { reply in
-            completion(reply["done"] as? Int ?? 0, reply["error"] as? String)
-        } fail: { completion(0, "extensão ponte não conectada") }
+    /// The request carries a time-to-live a little shorter than the app's timeout, so a request the
+    /// app gave up on is never run late (that would press twice).
+    func cycle(commands: [String], count: Int, completion: @escaping (CycleReply) -> Void) {
+        let timeout = 4.0 + 0.4 * Double(count)
+        let started = ProcessInfo.processInfo.systemUptime
+        func elapsedMs() -> Int { Int((ProcessInfo.processInfo.systemUptime - started) * 1000) }
+        let body: [String: Any] = ["type": "cycleN", "commands": commands, "count": count,
+                                   "ttlMs": Int((timeout - 0.3) * 1000)]
+        request(body, timeout: timeout) { reply in
+            completion(CycleReply(done: reply["done"] as? Int ?? 0, error: reply["error"] as? String,
+                                  command: reply["command"] as? String, latencyMs: elapsedMs()))
+        } fail: { completion(CycleReply(done: 0, error: "extensão ponte não conectada", command: nil, latencyMs: 0)) }
     }
 
     func closeActiveEditor(completion: @escaping (Bool) -> Void) {
@@ -145,7 +171,8 @@ final class BridgeServer {
         } fail: { completion([]) }
     }
 
-    private func request(_ body: [String: Any], reply: @escaping ([String: Any]) -> Void, fail: () -> Void) {
+    private func request(_ body: [String: Any], timeout: TimeInterval = 3,
+                         reply: @escaping ([String: Any]) -> Void, fail: () -> Void) {
         guard let ext = clients.values.first(where: { $0.isExtension }) else { fail(); return }
         let id = nextID
         nextID += 1
@@ -153,7 +180,7 @@ final class BridgeServer {
         msg["id"] = id
         pending[id] = reply
         if !write(msg, to: ext) { pending[id] = nil; fail(); return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
             if let cb = self?.pending.removeValue(forKey: id) { cb(["ok": false, "error": "timeout"]) }
         }
     }

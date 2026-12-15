@@ -7,6 +7,8 @@ enum Paths {
     static let config = support.appendingPathComponent("config.json")
     static let slots = support.appendingPathComponent("slots.json")
     static let profiles = support.appendingPathComponent("profiles.json")
+    static let effortLog = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Logs/SpaceMicro/effort.log")
     static let cursorDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cursor", isDirectory: true)
     static let hooksJSON = cursorDir.appendingPathComponent("hooks.json")
     static let hookScript = cursorDir.appendingPathComponent("hooks/space-micro-hook.sh")

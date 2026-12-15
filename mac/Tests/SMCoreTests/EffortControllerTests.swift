@@ -12,6 +12,14 @@ final class EffortControllerTests: XCTestCase {
         return c
     }
 
+    /// Feeds the same reading twice, `hold` ms apart, the way repeated database reads arrive.
+    private func observeStable(_ c: inout EffortController, _ reading: Int, at t: Int64,
+                               hold: Int64) -> (EffortController.Observation, Int64) {
+        _ = c.observe(reading, now: t)
+        let end = t + hold
+        return (c.observe(reading, now: end), end)
+    }
+
     func testSingleDetentUpPlansOnePress() {
         var c = controller(at: 1)
         XCTAssertEqual(c.detent(1, now: 2000), .moved(2))
@@ -127,15 +135,16 @@ final class EffortControllerTests: XCTestCase {
         for attempt in 1...EffortController.maxRetries {
             c.delivered(succeeded: 1, now: t)
             t += settle
-            XCTAssertEqual(c.observe(1, now: t), .retry, "attempt \(attempt)")
+            let (result, end) = observeStable(&c, 1, at: t, hold: EffortController.staleStableMs)
+            XCTAssertEqual(result, .retry, "attempt \(attempt)")
             XCTAssertEqual(c.shownIndex, 2, "the ring keeps showing the target")
             XCTAssertEqual(c.applied, 1, "applied follows Cursor's real value")
-            t += rest
+            t = end + rest
             XCTAssertEqual(c.plan(now: t), 1)
         }
         c.delivered(succeeded: 1, now: t)
         t += settle
-        XCTAssertEqual(c.observe(1, now: t), .gaveUp(1))
+        XCTAssertEqual(observeStable(&c, 1, at: t, hold: EffortController.staleStableMs).0, .gaveUp(1))
         XCTAssertNil(c.target)
         XCTAssertEqual(c.shownIndex, 1)
     }
@@ -145,10 +154,12 @@ final class EffortControllerTests: XCTestCase {
         _ = c.detent(1, now: 2000)
         _ = c.plan(now: 2000 + rest)
         c.delivered(succeeded: 1, now: 2300)
-        XCTAssertEqual(c.observe(0, now: 2300 + settle), .retry)
-        _ = c.plan(now: 2300 + settle + rest)
-        c.delivered(succeeded: 1, now: 3500)
-        XCTAssertEqual(c.observe(1, now: 3500 + settle), .confirmed)
+        let (first, end) = observeStable(&c, 0, at: 2300 + settle, hold: EffortController.staleStableMs)
+        XCTAssertEqual(first, .retry)
+        let resend = end + rest
+        XCTAssertEqual(c.plan(now: resend), 1)
+        c.delivered(succeeded: 1, now: resend)
+        XCTAssertEqual(c.observe(1, now: resend + settle), .confirmed)
         XCTAssertNil(c.target)
     }
 
@@ -280,5 +291,151 @@ final class EffortControllerTests: XCTestCase {
         XCTAssertEqual(c.plan(now: t), 0)
         XCTAssertNil(c.target)
         XCTAssertEqual(c.shownIndex, 1)
+    }
+
+    // MARK: - Stale readings and unknown deliveries (the "jumps of two levels" of the field video)
+
+    /// Four levels, Cursor at Low, knob raised to High: one burst of two presses, acked.
+    private let ack: Int64 = 2400
+
+    private func ackedBurstLowToHigh() -> EffortController {
+        var c = controller(levels: 4, at: 0)
+        _ = c.detent(1, now: 2000)
+        _ = c.detent(1, now: 2010)
+        XCTAssertEqual(c.plan(now: 2010 + rest), 2)
+        c.delivered(succeeded: 2, now: ack)
+        return c
+    }
+
+    func testOneLaggingReadingNeverReplaysTheBurst() {
+        var c = ackedBurstLowToHigh()
+        // the database still says Low (it writes late): one sighting must not act
+        XCTAssertEqual(c.observe(0, now: ack + settle), .ignored)
+        XCTAssertFalse(c.lastNote.isEmpty)
+        XCTAssertEqual(c.plan(now: ack + settle + rest), 0, "no second burst while the reading is doubtful")
+        XCTAssertEqual(c.observe(2, now: ack + settle + 250), .confirmed, "the database caught up")
+        XCTAssertNil(c.target)
+        XCTAssertEqual(c.plan(now: ack + settle + 250 + rest), 0)
+        XCTAssertEqual(c.shownIndex, 2)
+    }
+
+    func testDatabaseLaggingForAWhileStillDoesNotTriggerARetry() {
+        var c = ackedBurstLowToHigh()
+        XCTAssertEqual(c.observe(0, now: ack + settle), .ignored)
+        XCTAssertEqual(c.observe(0, now: ack + settle + EffortController.staleStableMs - 1), .ignored,
+                       "the old level stays suspicious until it was stable for a long time")
+        XCTAssertEqual(c.observe(2, now: ack + settle + EffortController.staleStableMs), .confirmed)
+        XCTAssertNil(c.target)
+    }
+
+    func testReadingThatStaysDifferentAndIsNotTheOldLevelRetriesAfterAShortHold() {
+        var c = ackedBurstLowToHigh()
+        let start = ack + settle
+        XCTAssertEqual(c.observe(1, now: start), .ignored, "first sighting")
+        XCTAssertEqual(c.observe(1, now: start + EffortController.stableMs - 1), .ignored)
+        XCTAssertEqual(c.observe(1, now: start + EffortController.stableMs), .retry)
+        XCTAssertEqual(c.applied, 1)
+        XCTAssertEqual(c.plan(now: start + EffortController.stableMs + rest), 1)
+    }
+
+    func testReadingThatChangesBetweenSightingsRestartsTheHold() {
+        var c = ackedBurstLowToHigh()
+        let start = ack + settle
+        XCTAssertEqual(c.observe(1, now: start), .ignored)
+        XCTAssertEqual(c.observe(3, now: start + 400), .ignored, "another value: a new first sighting")
+        XCTAssertEqual(c.observe(3, now: start + 400 + EffortController.stableMs - 1), .ignored)
+        XCTAssertEqual(c.observe(3, now: start + 400 + EffortController.stableMs), .retry)
+    }
+
+    func testSampleTakenBeforeTheSettleWindowEndedIsIgnoredEvenIfHandledLater() {
+        var c = ackedBurstLowToHigh()
+        let late = ack + settle + 300
+        XCTAssertEqual(c.observe(0, now: late, takenAt: ack + settle - 50), .ignored)
+        XCTAssertTrue(c.lastNote.contains("sampled before"))
+        XCTAssertEqual(c.observe(2, now: late, takenAt: ack + settle), .confirmed)
+    }
+
+    func testTimeoutNeverReplaysTheBurstAndRereadsTheLevel() {
+        var c = controller(at: 1)
+        _ = c.detent(1, now: 2000)
+        XCTAssertEqual(c.plan(now: 2000 + rest), 1)
+        let t: Int64 = 2000 + rest + 4000
+        c.deliveryUnknown(now: t)
+        XCTAssertNil(c.applied, "the presses may have landed")
+        XCTAssertEqual(c.inFlight, 0)
+        XCTAssertTrue(c.isBusy)
+        XCTAssertEqual(c.shownIndex, 2, "the ring keeps showing the target")
+        XCTAssertEqual(c.plan(now: t + rest), 0, "never planned from an unknown level")
+        XCTAssertFalse(c.wantsReading(now: t + settle))
+        let readAt = t + settle + EffortController.staleStableMs
+        XCTAssertTrue(c.wantsReading(now: readAt))
+        XCTAssertEqual(c.observe(2, now: readAt), .ignored, "first sighting")
+        XCTAssertEqual(c.observe(2, now: readAt + EffortController.stableMs), .confirmed, "the burst had landed")
+        XCTAssertNil(c.target)
+        XCTAssertEqual(c.applied, 2)
+        XCTAssertEqual(c.plan(now: readAt + 2000), 0)
+    }
+
+    func testTimeoutThatDidNotLandReplansFromTheRealLevel() {
+        var c = controller(at: 1)
+        _ = c.detent(1, now: 2000)
+        XCTAssertEqual(c.plan(now: 2000 + rest), 1)
+        let t: Int64 = 7000
+        c.deliveryUnknown(now: t)
+        let readAt = t + settle + EffortController.staleStableMs
+        XCTAssertEqual(c.observe(1, now: readAt), .ignored)
+        XCTAssertEqual(c.observe(1, now: readAt + EffortController.stableMs), .adopted(1))
+        XCTAssertEqual(c.plan(now: readAt + EffortController.stableMs + rest), 1, "one press, from the level Cursor holds")
+    }
+
+    func testReadingSampledBeforeTheResyncWindowEndsIsIgnored() {
+        var c = controller(at: 1)
+        _ = c.detent(1, now: 2000)
+        _ = c.plan(now: 2000 + rest)
+        let t: Int64 = 7000
+        c.deliveryUnknown(now: t)
+        XCTAssertEqual(c.observe(1, now: t + 10_000, takenAt: t + 100), .ignored)
+        XCTAssertNil(c.applied)
+    }
+
+    func testResyncThatNeverGetsAReadingEndsWithoutAGuess() {
+        var c = controller(at: 1)
+        _ = c.detent(1, now: 2000)
+        _ = c.plan(now: 2000 + rest)
+        let t: Int64 = 7000
+        c.deliveryUnknown(now: t)
+        XCTAssertEqual(c.tick(now: t + EffortController.verifyTimeoutMs), .verificationTimedOut)
+        XCTAssertFalse(c.isBusy)
+        XCTAssertNil(c.applied)
+        XCTAssertNil(c.target)
+        XCTAssertEqual(c.plan(now: t + 9000), 0)
+    }
+
+    func testRepeatedTimeoutsStopPressing() {
+        var c = controller(at: 1)
+        _ = c.detent(1, now: 2000)
+        var t: Int64 = 2000 + rest
+        for _ in 0...EffortController.maxRetries {
+            XCTAssertEqual(c.plan(now: t), 1)
+            c.deliveryUnknown(now: t)
+            t += settle + EffortController.staleStableMs
+            _ = c.observe(1, now: t)
+            _ = c.observe(1, now: t + EffortController.stableMs)   // never landed
+            t += EffortController.stableMs + rest
+        }
+        XCTAssertEqual(c.plan(now: t), 0)
+        XCTAssertNil(c.target)
+    }
+
+    func testLevelsKeepWorkingAfterAResync() {
+        var c = controller(levels: 4, at: 0)
+        _ = c.detent(1, now: 2000)
+        _ = c.plan(now: 2000 + rest)
+        c.deliveryUnknown(now: 3000)
+        let readAt: Int64 = 3000 + settle + EffortController.staleStableMs
+        _ = c.observe(1, now: readAt)
+        XCTAssertEqual(c.observe(1, now: readAt + EffortController.stableMs), .confirmed)
+        XCTAssertEqual(c.detent(1, now: readAt + 1000), .moved(2))
+        XCTAssertEqual(c.plan(now: readAt + 1000 + rest), 1)
     }
 }
