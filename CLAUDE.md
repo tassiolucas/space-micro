@@ -20,7 +20,7 @@ Responda em **português (Brasil)**. O dono é o Tássio, dev Android/iOS. Ele q
 
 ## Regras de segurança da flash
 
-- **Nunca** `erase_flash` nem "Restore Factory Settings". Gravar só com `firmware/tools/flash.py`. Ele confere o MAC, faz **backup verificado dos 16 MB** em `firmware/device-backups/` (gitignored, **guardar**) e grava apenas bootloader, tabela de partições, `otadata` e `factory` (0x20000). O firmware oficial em `ota_0`/`ota_1` fica intacto.
+- **Nunca** `erase_flash` nem "Restore Factory Settings". Gravar só com `firmware/tools/flash.py`. Ele confere o MAC, garante um **backup verificado dos 16 MB** em `firmware/device-backups/` (gitignored, **guardar**): só refaz se não houver um válido desse MAC (ou com `--force-backup`) e grava apenas bootloader, tabela de partições, `otadata` e `factory` (0x20000). O firmware oficial em `ota_0`/`ota_1` fica intacto.
 - Para restaurar: `python -m esptool --chip esp32s3 --port COMx write_flash 0 device-backups/<pasta>/flash.bin`.
 - Confirme a porta e o MAC com o Tássio antes de gravar.
 

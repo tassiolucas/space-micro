@@ -1,6 +1,6 @@
 # Gravar e restaurar o firmware
 
-> ⚠️ Não use "Restore Factory Settings" nem `erase-flash`. O script abaixo **faz backup completo dos 16 MB antes** e só escreve bootloader, tabela de partições, `otadata` e o slot `factory`. Os slots OTA com o firmware oficial ficam intactos.
+> ⚠️ Não use "Restore Factory Settings" nem `erase-flash`. O script abaixo **garante um backup completo verificado dos 16 MB antes** e só escreve bootloader, tabela de partições, `otadata` e o slot `factory`. Os slots OTA com o firmware oficial ficam intactos.
 
 ## 1. Preparar (Windows ou Mac)
 
@@ -36,8 +36,9 @@ python tools/flash.py --port COM28 --expected-mac AA:BB:CC:DD:EE:FF --build-dir 
 O `flash.py` faz, nesta ordem:
 
 1. Confere o MAC.
-2. Lê os 16 MB e verifica a leitura bloco a bloco em `device-backups/<data>-<MAC>/flash.bin`.
-3. Só então grava os 4 arquivos (aprox. 650 KB).
+2. Procura em `--backup-dir` um backup desse MAC com `flash.bin` de exatamente 16 MiB que bate com o `sha256.txt`. Se existir, **não refaz o backup** e informa em qual está se apoiando. Pastas vazias, parciais, com hash divergente ou de outro MAC não contam.
+3. Se não existir (ou com `--force-backup`), lê os 16 MB e verifica a leitura bloco a bloco em `device-backups/<data>-<MAC>/flash.bin`. A leitura vai para uma pasta `.partial` que só é renomeada ao terminar; se abortar, nada fica para trás.
+4. Só então grava os 4 arquivos (aprox. 650 KB), confere com `verify_flash` e reinicia por watchdog.
 
 **Guarde esse backup**: ele tem a imagem original. A pasta `device-backups/` está no `.gitignore`.
 
