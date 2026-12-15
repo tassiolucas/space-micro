@@ -8,7 +8,7 @@ struct DeviceView: View {
     var dimmed = false
 
     private var dark: Bool { scheme == .dark }
-    private var ring: Color { vm.ledRGB(for: .ring).map(PlasterTheme.color) ?? Color.gray.opacity(0.5) }
+    private var ring: Color { vm.light(for: .ring).isLit ? PlasterTheme.color(vm.light(for: .ring).rgb) : Color.gray.opacity(0.5) }
 
     var body: some View {
         ZStack {
@@ -104,8 +104,8 @@ struct DeviceView: View {
         case .knob: KnobFace()
         case .joystick: JoystickFace()
         case .touch: TouchFace(dark: dark)
-        case .key(let i) where i < 6: AgentKeyFace(tag: String(format: "K%02d", i + 1), led: vm.ledRGB(for: control), dark: dark)
-        case .key(let i): CommandKeyFace(symbol: DeviceLayout.symbolName(forKey: i) ?? "circle", led: vm.ledRGB(for: control))
+        case .key(let i) where i < 6: AgentKeyFace(tag: String(format: "K%02d", i + 1), light: vm.light(for: control), dark: dark)
+        case .key(let i): CommandKeyFace(symbol: DeviceLayout.symbolName(forKey: i) ?? "circle", light: vm.light(for: control))
         case .ring: EmptyView()
         }
     }
@@ -129,21 +129,25 @@ struct KeyPressStyle: ButtonStyle {
 
 private struct AgentKeyFace: View {
     let tag: String
-    let led: UInt32?
+    let light: LightSpec
     let dark: Bool
     var body: some View {
-        let c = led.map(PlasterTheme.color)
         ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 12)
                 .fill(dark ? LinearGradient(colors: [Color(white: 0.34), Color(white: 0.25)], startPoint: .top, endPoint: .bottom)
                            : LinearGradient(colors: [.white, Color(red: 0.945, green: 0.933, blue: 0.914)], startPoint: .top, endPoint: .bottom))
                 .shadow(color: .black.opacity(dark ? 0.5 : 0.12), radius: 4, y: 3)
-            if let c {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(RadialGradient(colors: [c.opacity(dark ? 0.8 : 0.75), c.opacity(0.0)],
-                                         center: .center, startRadius: 0, endRadius: 46))
-                Circle().fill(c).frame(width: 14, height: 14).blur(radius: 1.5).shadow(color: c, radius: 8)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if light.isLit {
+                let c = PlasterTheme.color(light.rgb)
+                LEDLight(light: light) { level in
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12)
+                            .fill(RadialGradient(colors: [c.opacity(dark ? 0.8 : 0.75), c.opacity(0.0)],
+                                                 center: .center, startRadius: 0, endRadius: 46))
+                        Circle().fill(c).frame(width: 14, height: 14).blur(radius: 1.5).shadow(color: c, radius: 8)
+                    }
+                    .opacity(level)
+                }
             }
             Text(tag).font(.system(size: 9, weight: .bold)).tracking(0.5)
                 .foregroundStyle(dark ? Color.white.opacity(0.7) : Color(white: 0.25).opacity(0.6)).padding(.leading, 8).padding(.top, 6)
@@ -153,7 +157,7 @@ private struct AgentKeyFace: View {
 
 private struct CommandKeyFace: View {
     let symbol: String
-    let led: UInt32?
+    let light: LightSpec
     var body: some View {
         ZStack(alignment: .bottom) {
             RoundedRectangle(cornerRadius: 12)
@@ -163,9 +167,12 @@ private struct CommandKeyFace: View {
             Image(systemName: symbol).font(.system(size: 22, weight: .regular))
                 .foregroundStyle(Color(red: 0.165, green: 0.153, blue: 0.137))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if let led {
-                let c = PlasterTheme.color(led)
-                Capsule().fill(c).frame(height: 3).padding(.horizontal, 10).offset(y: 2).shadow(color: c, radius: 4)
+            if light.isLit {
+                let c = PlasterTheme.color(light.rgb)
+                LEDLight(light: light) { level in
+                    Capsule().fill(c).frame(height: 3).padding(.horizontal, 10).offset(y: 2).shadow(color: c, radius: 4)
+                        .opacity(level)
+                }
             }
         }
     }

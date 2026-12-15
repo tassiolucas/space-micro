@@ -14,6 +14,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var extensionConnected = false
     @Published private(set) var hooksInstalled = HookInstaller.isInstalled
     @Published private(set) var slots = SlotManager()
+    /// What the keyboard LEDs show now (also while disconnected). Sent to the device and rendered by the UI.
+    @Published private(set) var lightFrame = LightFrame.off
     @Published private(set) var modelIndex = 0
     @Published private(set) var currentMode: CursorMode?
     @Published private(set) var currentModelID: String?
@@ -387,7 +389,8 @@ final class AppModel: ObservableObject {
         }
         if t - lastSnapshotAt >= Self.snapshotEveryMs { refreshSnapshot() }
         if t - lastLiveSyncAt >= Self.liveSyncEveryMs { syncWithCursor(now: t) }
-        if device != nil, lightsDirty || t - lastLightsPush >= 2000 { pushLights(now: t) }
+        let frameChanged = refreshLightFrame(now: t)
+        if device != nil, lightsDirty || frameChanged || t - lastLightsPush >= 2000 { pushLights(now: t) }
     }
 
     // MARK: - Cursor database (conversation titles and selection)
@@ -450,33 +453,33 @@ final class AppModel: ObservableObject {
         guard s != slots else { return }
         slots = s
         lightsDirty = true
+        refreshLightFrame(now: now())   // the UI shows the new binding in the same turn, not on the next tick
         if let data = try? JSONEncoder().encode(s) {
             try? FileManager.default.createDirectory(at: Paths.support, withIntermediateDirectories: true)
             try? data.write(to: Paths.slots, options: .atomic)
         }
     }
 
+    /// Builds the frame from the live state and publishes it when it changed. Returns true on change.
+    @discardableResult
+    private func refreshLightFrame(now t: Int64) -> Bool {
+        var flashRGB: UInt32?
+        if let flash = ringFlash {
+            if t < flash.until { flashRGB = flash.rgb } else { ringFlash = nil }
+        }
+        let frame = LightFrameBuilder.frame(LightState(
+            profile: interpreter.profile, slots: slots, statusColors: config.statusColors,
+            effortRGB: effortRGB, modeRGB: modeRGB, bindingSlot: bindingSlot, ringFlashRGB: flashRGB))
+        guard frame != lightFrame else { return false }
+        lightFrame = frame
+        return true
+    }
+
     private func pushLights(now t: Int64) {
         lightsDirty = false
         lastLightsPush = t
-        // Command keys stay off unless they show something: ⚡ the effort level, the mode key the mode.
-        // A colour the profile chose also shows; the ring follows the mode unless the profile fixes it.
-        let profile = interpreter.profile
-        let ambient: LightSpec
-        if let flash = ringFlash, t < flash.until {
-            ambient = LightSpec(rgb: flash.rgb, brightness: 1.0)
-        } else {
-            ringFlash = nil
-            ambient = KeyLights.ring(profile: profile, modeRGB: modeRGB)
-        }
-        let keys = KeyLights.lights(profile: profile, effortRGB: effortRGB, modeRGB: modeRGB)
-        var agents = KeyLights.agentLights(profile: profile, slots: slots, colors: config.statusColors)
-        if let slot = bindingSlot, agents.indices.contains(slot) {
-            agents[slot] = LightSpec(rgb: 0xFFFFFF, brightness: 1.0, effect: 4, speed: 0.9)
-        }
-        keyboard.send(DeviceCodec.lights(agents: agents,
-                                         ambient: ambient, commands: .off,
-                                         keys: keys.map { Optional($0) }))
+        refreshLightFrame(now: t)
+        keyboard.send(DeviceCodec.lights(frame: lightFrame))
     }
 
     // MARK: - Mensagens do teclado

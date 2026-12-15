@@ -80,6 +80,7 @@ Itens que só dá para confirmar com o teclado e o Mac na mão:
 ## Perfil atrelado a uma IDE (15/12/2026)
 
 - Cada perfil (1-3) tem uma IDE (`Profile.ide`, `profiles.json` v4). Escolha no menu "IDE" da janela de configuração ("Usar o app da frente" captura o último app ativo). Trocar de perfil = segurar o touch 1,5 s (firmware); a IDE do perfil ativo aparece na faixa de status.
+- **Luzes (fonte única):** `SMCore/LightFrame.swift` (`LightFrameBuilder.frame`) monta o quadro completo de LEDs (agentes, teclas de comando, anel) a partir do estado do app. O `AppModel` publica o quadro (`lightFrame`) a cada mudança, mesmo sem teclado, e envia exatamente esse quadro ao aparelho; `DeviceView`, lista de slots e inspetor desenham a partir dele (piscar/respirar simulados com `LightSpec.intensity`).
 - Drivers (`IDEDriver`): `cursor` (controle completo: chats, agentes, modelo, esforço, modo), `vscodeFamily` e `zed` (só atalhos; presets em `ides/`), `generic`.
 - Com a IDE do perfil fora de foco, o app a traz para a frente antes do atalho (`activateIDEOnInput`, padrão ligado). Fora do Cursor, as teclas de agente enviam `ctrl+alt+shift+1..6`.
 - Knob = esforço em laço fechado (alvo + envio único + verificação no banco, ver "Esforço" acima; `EffortController`). Joystick: cada direção é configurável por perfil (`JoystickBinds`); padrão: esquerda/direita = painéis, cima/baixo = seletor de modelo ao vivo.
