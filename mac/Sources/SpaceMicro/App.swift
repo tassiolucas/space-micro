@@ -91,6 +91,7 @@ struct MenuView: View {
             Button("Recarregar config.json") { model.reloadConfig() }
             Divider()
             Button("Qual conversa está em foco? (copia o resultado)") { model.diagnoseFocus() }
+            Button(model.effortSourceText) {}.disabled(true)
             Button(EffortDiagnosticsStrings.copyLogMenu) { model.copyEffortLog() }
             Button("Exportar árvore de Acessibilidade do Cursor") { model.exportAXTree() }
             Button("Listar comandos do Cursor (via extensão)") { model.discoverCommands() }

@@ -2,7 +2,7 @@
   "name": "space-micro-bridge",
   "displayName": "Space Micro Bridge",
   "description": "Ponte entre o Cursor e o app Space Micro (teclado AI Micro): executa comandos e informa o estado.",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "icon": "icon.png",
   "publisher": "tassiolucas",
   "license": "MIT",

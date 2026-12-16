@@ -33,7 +33,8 @@ final class ConfigViewModel: ObservableObject {
             deviceName: app.device?.product, transport: app.device?.transport,
             cursorLinked: app.extensionConnected, modelLabel: app.modelLabel,
             modeLabel: app.currentMode?.label, modeRGB: app.modeRGB,
-            effortIndex: level.index, effortCount: level.count, battery: app.battery,
+            effortIndex: level.index, effortCount: level.count,
+            effortLevelColors: app.effortLevelColors, battery: app.battery,
             ideName: app.activeIDEName)
     }
 

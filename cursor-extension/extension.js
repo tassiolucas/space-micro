@@ -12,6 +12,10 @@
 //                 chat commands for the classic editor window that never toggle the chat panel (in that
 //                 window composerMode.* and Cmd+L both close an already focused panel). In the Agents
 //                 window the reply is {"ok":true,"handled":false} and the app uses its usual path.
+//               {"type":"setModelParams","id":6,"modelId":"claude-sonnet-5-5","params":[{"id":"effort","value":"high"}]}
+//                 classic window only: sets the selected chat's model parameters directly (`params`
+//                 replaces the model's whole list, so the app sends every current value). In the Agents
+//                 window the same command would create a NEW agent, so the reply is {"handled":false}.
 //   ext -> app: {"type":"hello","client":"cursor-extension",...}
 //               {"type":"result","id":1,"ok":true}
 //               {"type":"result","id":3,"ok":true,"done":3,"requested":3,"command":"...","elapsedMs":41}
@@ -21,8 +25,8 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 
-const VERSION = '0.3.0';
-const CAPABILITIES = ['cycleN', 'classicWindow'];
+const VERSION = '0.4.0';
+const CAPABILITIES = ['cycleN', 'classicWindow', 'setModelParams'];
 const SOCK = path.join(os.homedir(), 'Library', 'Application Support', 'SpaceMicro', 'bridge.sock');
 let socket = null;
 let retry = null;
@@ -131,6 +135,40 @@ async function classicChat(msg) {
   }
 }
 
+const SWITCH_MODEL = 'cursorai.action.switchToModelSlug';
+
+/** `params` must be [{id:string, value:string}]: Cursor's validator rejects anything else. */
+function validModelParams(msg) {
+  if (typeof msg.modelId !== 'string' || !msg.modelId) return false;
+  if (!Array.isArray(msg.params)) return false;
+  return msg.params.every(p => p && typeof p.id === 'string' && p.id && typeof p.value === 'string');
+}
+
+async function setModelParams(msg) {
+  if (!(await isClassicWindow())) {   // the Agents window would create a new agent
+    send({ type: 'result', id: msg.id, ok: true, handled: false });
+    return;
+  }
+  if (!validModelParams(msg)) {
+    send({ type: 'result', id: msg.id, ok: false, handled: true, error: 'invalid params' });
+    return;
+  }
+  if (!(await knownCommands()).has(SWITCH_MODEL)) {
+    send({ type: 'result', id: msg.id, ok: false, handled: true, error: 'nenhum comando disponível' });
+    return;
+  }
+  const started = Date.now();
+  try {
+    await vscode.commands.executeCommand(SWITCH_MODEL, {
+      modelIdWithParams: JSON.stringify({ modelId: msg.modelId, params: msg.params }),
+    });
+    send({ type: 'result', id: msg.id, ok: true, handled: true, command: SWITCH_MODEL, elapsedMs: Date.now() - started });
+  } catch (e) {
+    log(`setModelParams falhou: ${e && e.message}`);
+    send({ type: 'result', id: msg.id, ok: false, handled: true, error: String(e && e.message || e) });
+  }
+}
+
 async function handle(msg) {
   if (msg.type === 'exec') {
     try {
@@ -157,6 +195,8 @@ async function handle(msg) {
     }
   } else if (msg.type === 'classicCycleMode' || msg.type === 'classicFocusChat') {
     cycleChain = cycleChain.then(() => classicChat(msg)).catch(e => log(`classicChat erro: ${e && e.message}`));
+  } else if (msg.type === 'setModelParams') {
+    cycleChain = cycleChain.then(() => setModelParams(msg)).catch(e => log(`setModelParams erro: ${e && e.message}`));
   } else if (msg.type === 'cycleN') {
     const receivedAt = Date.now();
     cycleChain = cycleChain.then(() => cycleN(msg, receivedAt)).catch(e => log(`cycleN erro: ${e && e.message}`));
@@ -232,5 +272,5 @@ function deactivate() { disposed = true; if (socket) socket.destroy(); }
 module.exports = {
   activate,
   deactivate,
-  _test: { cycleN, classicChat, firstAvailable, setSink: fn => { sink = fn; }, resetCache: () => { commandCache = null; } },
+  _test: { cycleN, classicChat, setModelParams, validModelParams, firstAvailable, setSink: fn => { sink = fn; }, resetCache: () => { commandCache = null; } },
 };

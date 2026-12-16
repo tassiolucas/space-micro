@@ -80,6 +80,9 @@ public struct SMConfig: Codable, Equatable, Sendable {
     public var joystickTogglesPanels = true
     public var toggleLeftPanel: Action = .shortcut("ctrl+alt+shift+b")
     public var toggleRightPanel: Action = .shortcut("ctrl+alt+shift+p")
+    /// Esforço pelo knob: tenta escolher o nível direto (classic: `setModelParams`; Agents: seletor via
+    /// Acessibilidade) antes de ciclar passo a passo. Desligue se o seletor incomodar.
+    public var effortDirectSelect = true
     /// Bundle IDs aceitos como "Cursor".
     public var cursorBundleIDs = ["com.todesktop.230313mzl4w4u92"]
     /// Só reage quando o Cursor está em primeiro plano (exceto LEDs).
@@ -164,7 +167,7 @@ extension SMConfig {
         case version, commandKeys, models, openModelPicker, modelApplyDelayMs, invertEncoder, longPressMs
         case joystickMode, scrollLinesPerTick, scrollRepeatMs, knobPress, cursorBundleIDs, onlyWhenCursorFrontmost, activateIDEOnInput
         case cycleParameter, cycleMode, focusChat, statusColors, ringColors
-        case joystickTogglesPanels, toggleLeftPanel, toggleRightPanel
+        case joystickTogglesPanels, toggleLeftPanel, toggleRightPanel, effortDirectSelect
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -186,6 +189,7 @@ extension SMConfig {
         joystickTogglesPanels = try c.decodeIfPresent(Bool.self, forKey: .joystickTogglesPanels) ?? d.joystickTogglesPanels
         toggleLeftPanel = try c.decodeIfPresent(Action.self, forKey: .toggleLeftPanel) ?? d.toggleLeftPanel
         toggleRightPanel = try c.decodeIfPresent(Action.self, forKey: .toggleRightPanel) ?? d.toggleRightPanel
+        effortDirectSelect = try c.decodeIfPresent(Bool.self, forKey: .effortDirectSelect) ?? d.effortDirectSelect
         cursorBundleIDs = try c.decodeIfPresent([String].self, forKey: .cursorBundleIDs) ?? d.cursorBundleIDs
         onlyWhenCursorFrontmost = try c.decodeIfPresent(Bool.self, forKey: .onlyWhenCursorFrontmost) ?? d.onlyWhenCursorFrontmost
         activateIDEOnInput = try c.decodeIfPresent(Bool.self, forKey: .activateIDEOnInput) ?? d.activateIDEOnInput

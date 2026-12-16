@@ -30,6 +30,7 @@ final class BridgeServer {
 
     /// The connected extension can run `cycleN` (extension 0.2.0 or newer; older ones ignore it).
     var supportsClassicWindow: Bool { clients.values.contains { $0.isExtension && $0.capabilities.contains(ClassicWindowBridge.capability) } }
+    var supportsSetModelParams: Bool { clients.values.contains { $0.isExtension && $0.capabilities.contains("setModelParams") } }
     var supportsCycleN: Bool { clients.values.contains { $0.isExtension && $0.capabilities.contains("cycleN") } }
 
     func start(path: String) throws {
@@ -148,8 +149,9 @@ final class BridgeServer {
     /// Runs the first available command `count` times back to back inside Cursor (no focus needed).
     /// The request carries a time-to-live a little shorter than the app's timeout, so a request the
     /// app gave up on is never run late (that would press twice).
-    func cycle(commands: [String], count: Int, completion: @escaping (CycleReply) -> Void) {
-        let timeout = 4.0 + 0.4 * Double(count)
+    func cycle(commands: [String], count: Int, timeout timeoutOverride: TimeInterval? = nil,
+               completion: @escaping (CycleReply) -> Void) {
+        let timeout = timeoutOverride ?? (4.0 + 0.4 * Double(count))
         let started = ProcessInfo.processInfo.systemUptime
         func elapsedMs() -> Int { Int((ProcessInfo.processInfo.systemUptime - started) * 1000) }
         let body: [String: Any] = ["type": "cycleN", "commands": commands, "count": count,
@@ -158,6 +160,16 @@ final class BridgeServer {
             completion(CycleReply(done: reply["done"] as? Int ?? 0, error: reply["error"] as? String,
                                   command: reply["command"] as? String, latencyMs: elapsedMs()))
         } fail: { completion(CycleReply(done: 0, error: "extensão ponte não conectada", command: nil, latencyMs: 0)) }
+    }
+
+    /// Sets the selected chat's model parameters directly (classic window only). `handled` is false in
+    /// the Agents window (the same command would create a new agent there).
+    func setModelParams(modelID: String, params: [[String: String]],
+                        completion: @escaping (_ handled: Bool, _ ok: Bool, _ error: String?) -> Void) {
+        request(["type": "setModelParams", "modelId": modelID, "params": params], timeout: 2) { reply in
+            completion(reply["handled"] as? Bool ?? (reply["error"] as? String == "timeout"),
+                       reply["ok"] as? Bool ?? false, reply["error"] as? String)
+        } fail: { completion(true, false, "extensão ponte não conectada") }
     }
 
     /// Classic-window chat commands that never toggle the panel (`cycleMode`, `focusChat`).

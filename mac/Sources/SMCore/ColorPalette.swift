@@ -36,18 +36,19 @@ public enum ColorPalette {
     public static var ringSwatches: [ColorSwatch] { swatches.filter { $0.rgb != nil } }
 }
 
-/// Effort pills of the status strip: five pills, lit up to the level (proportional to the
-/// number of real levels of the model).
+/// Effort pills of the status strip: one pill per level of the model, and level i lights i+1 pills
+/// (the first level is one pill).
 public enum EffortMeter {
-    public static let pillCount = 5
-
     /// How many pills are lit for 0-based `index` of `count` levels (0 when unknown).
     public static func litPills(index: Int?, count: Int?) -> Int {
         guard let index, let count, count > 0 else { return 0 }
-        let clamped = min(max(index, 0), count - 1)
-        return Int((Double(clamped + 1) / Double(count) * Double(pillCount)).rounded())
+        return min(max(index, 0), count - 1) + 1
     }
 
-    /// Colour of pill `n` (0-based), the design's e1...e5.
-    public static func pillRGB(_ n: Int) -> UInt32 { EffortRamp.stops[min(max(n, 0), pillCount - 1)] }
+    /// Colour of pill `n` (0-based) of `count` pills: the configured colour of that level when
+    /// `levelColors` has it, else the default ramp.
+    public static func pillRGB(_ n: Int, count: Int, levelColors: [UInt32] = []) -> UInt32 {
+        if levelColors.indices.contains(n) { return levelColors[n] }
+        return EffortRamp.color(index: n, count: count)
+    }
 }

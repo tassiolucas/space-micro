@@ -97,16 +97,24 @@ final class ColorPaletteTests: XCTestCase {
         XCTAssertEqual(ColorPalette.name(for: 0x112233), "Personalizada #112233")
     }
 
-    func testEffortMeterIsProportional() {
+    func testEffortMeterHasOnePillPerLevelAndLevelILightsIPills() {
         XCTAssertEqual(EffortMeter.litPills(index: nil, count: 4), 0)
-        XCTAssertEqual(EffortMeter.litPills(index: 0, count: 5), 1)
-        XCTAssertEqual(EffortMeter.litPills(index: 4, count: 5), 5)
-        XCTAssertEqual(EffortMeter.litPills(index: 3, count: 4), 5)
-        XCTAssertEqual(EffortMeter.litPills(index: 1, count: 2), 5)
-        XCTAssertEqual(EffortMeter.litPills(index: 0, count: 2), 3)
-        XCTAssertEqual(EffortMeter.litPills(index: 99, count: 3), 5)
-        XCTAssertEqual(EffortMeter.pillRGB(0), 0x3B82F6)
-        XCTAssertEqual(EffortMeter.pillRGB(4), 0xEF4444)
+        XCTAssertEqual(EffortMeter.litPills(index: 0, count: 4), 1)   // Low = 1 pill
+        XCTAssertEqual(EffortMeter.litPills(index: 1, count: 4), 2)
+        XCTAssertEqual(EffortMeter.litPills(index: 3, count: 4), 4)   // Extra High of 4 = 4 pills, not 5
+        XCTAssertEqual(EffortMeter.litPills(index: 99, count: 3), 3)
+        XCTAssertEqual(EffortMeter.litPills(index: 0, count: 0), 0)
+    }
+
+    func testStatusStripPillsFollowTheModelLevelCountAndConfiguredColours() {
+        var s = StatusStripModel(effortIndex: 2, effortCount: 4, effortLevelColors: [1, 2, 3, 4])
+        XCTAssertEqual(s.effortPillCount, 4)
+        XCTAssertEqual(s.litEffortPills, 3)
+        XCTAssertEqual(s.effortPillRGB(0), 1)
+        XCTAssertEqual(s.effortPillRGB(3), 4)
+        s.effortLevelColors = []
+        XCTAssertEqual(s.effortPillRGB(0), EffortRamp.color(index: 0, count: 4))
+        XCTAssertEqual(StatusStripModel().effortPillCount, 0)
     }
 }
 

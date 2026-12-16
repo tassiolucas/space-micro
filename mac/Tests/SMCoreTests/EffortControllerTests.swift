@@ -1,441 +1,334 @@
 import XCTest
 @testable import SMCore
 
+/// A fake Cursor: pressing cycles the level forward (wrapping), with scripted per-press effects:
+/// 1 = normal, 0 = lost, 2 = took effect twice.
+private final class FakeCursor {
+    var level: Int
+    let levels: Int
+    var effects: [Int]
+    private(set) var presses = 0
+
+    init(level: Int, levels: Int, effects: [Int] = []) {
+        self.level = level; self.levels = levels; self.effects = effects
+    }
+
+    func press() {
+        presses += 1
+        let effect = effects.isEmpty ? 1 : effects.removeFirst()
+        level = (level + effect) % levels
+    }
+}
+
+private struct Run {
+    var controller: EffortController
+    let cursor: FakeCursor
+    var source = ObservationSource.accessibility
+    var now: Int64 = 1000
+    var pressTimes: [Int64] = []
+    var directCalls: [Int] = []
+    /// What a direct selection does: nil = the route fails, else the level Cursor lands on.
+    var directResult: (Int) -> Int? = { _ in nil }
+
+    init(levels: Int, at level: Int, effects: [Int] = [], source: ObservationSource = .accessibility) {
+        controller = EffortController(levels: levels)
+        cursor = FakeCursor(level: level, levels: levels, effects: effects)
+        self.source = source
+        _ = controller.observe(level, now: now, source: source)
+    }
+
+    mutating func turn(_ delta: Int) {
+        _ = controller.detent(delta, now: now)
+    }
+
+    /// Polls like the app (every 25 ms) until the loop ends or `ms` passed.
+    mutating func run(for ms: Int64 = 20_000) {
+        let end = now + ms
+        while now < end {
+            now += 25
+            _ = controller.observe(cursor.level, now: now, source: source)
+            switch controller.next(now: now) {
+            case .none, .read:
+                break
+            case .press:
+                controller.pressSent(now: now)
+                pressTimes.append(now)
+                cursor.press()
+            case .direct(let level):
+                directCalls.append(level)
+                if let landed = directResult(level) {
+                    cursor.level = landed
+                    controller.directSent(now: now)
+                } else {
+                    controller.directFailed()
+                }
+            case .finished, .gaveUp:
+                return
+            }
+        }
+    }
+}
+
 final class EffortControllerTests: XCTestCase {
-    private let rest = EffortController.coalesceMs
-    private let settle = EffortController.settleMs
-
-    /// Controller with `levels` levels and Cursor known to hold `level`.
-    private func controller(levels: Int = 5, at level: Int) -> EffortController {
-        var c = EffortController(levels: levels)
-        XCTAssertEqual(c.observe(level, now: 1000), .adopted(level))
-        return c
+    func testReachesTheTargetOnePressAtATime() {
+        var r = Run(levels: 4, at: 0)
+        r.turn(1); r.turn(1)
+        r.run()
+        XCTAssertEqual(r.cursor.level, 2)
+        XCTAssertEqual(r.cursor.presses, 2)
+        XCTAssertNil(r.controller.target)
+        XCTAssertEqual(r.controller.shownIndex, 2)
     }
 
-    /// Feeds the same reading twice, `hold` ms apart, the way repeated database reads arrive.
-    private func observeStable(_ c: inout EffortController, _ reading: Int, at t: Int64,
-                               hold: Int64) -> (EffortController.Observation, Int64) {
-        _ = c.observe(reading, now: t)
-        let end = t + hold
-        return (c.observe(reading, now: end), end)
+    func testPressesAreSerialisedEachWaitsForAnObservedChange() {
+        var r = Run(levels: 5, at: 0)
+        for _ in 0..<3 { r.turn(1) }
+        r.run()
+        XCTAssertEqual(r.cursor.level, 3)
+        XCTAssertEqual(r.pressTimes.count, 3)
+        XCTAssertTrue(zip(r.pressTimes, r.pressTimes.dropFirst()).allSatisfy { $1 > $0 })
     }
 
-    func testSingleDetentUpPlansOnePress() {
-        var c = controller(at: 1)
-        XCTAssertEqual(c.detent(1, now: 2000), .moved(2))
-        XCTAssertEqual(c.shownIndex, 2)
-        XCTAssertEqual(c.plan(now: 2000 + rest), 1)
+    func testALostPressIsRetriedAndNeverLeavesTheAppOffset() {
+        var r = Run(levels: 4, at: 0, effects: [0, 1])
+        r.turn(1)
+        r.run()
+        XCTAssertEqual(r.cursor.level, 1)
+        XCTAssertEqual(r.cursor.presses, 2)
+        XCTAssertEqual(r.controller.observed, 1)
+        XCTAssertGreaterThanOrEqual(r.pressTimes[1] - r.pressTimes[0], EffortController.axChangeTimeoutMs)
     }
 
-    func testSingleDetentDownPlansCountMinusOnePressesOnce() {
-        var c = controller(at: 3)
-        XCTAssertEqual(c.detent(-1, now: 2000), .moved(2))
-        XCTAssertEqual(c.plan(now: 2000 + rest), 4)
-        XCTAssertEqual(c.plan(now: 2000 + rest + 10), 0, "what is in flight is never planned twice")
+    func testADoubleEffectPressIsCorrected() {
+        // Down one level from 3 of 4 = three forward presses; the first one counts twice.
+        var r = Run(levels: 4, at: 3, effects: [2])
+        r.turn(-1)
+        r.run()
+        XCTAssertEqual(r.cursor.level, 2)
+        XCTAssertEqual(r.controller.observed, 2)
+        XCTAssertNil(r.controller.target)
+        XCTAssertEqual(r.cursor.presses, 2)   // fewer than planned: the observation said so
     }
 
-    func testNothingIsPlannedWhileTheKnobIsStillTurning() {
-        var c = controller(at: 1)
-        _ = c.detent(1, now: 2000)
-        XCTAssertEqual(c.plan(now: 2000 + rest - 1), 0)
-        _ = c.detent(1, now: 2100)
-        XCTAssertEqual(c.plan(now: 2100 + rest - 1), 0)
+    func testTheOnlyOneOfThreeBurstPressesTookEffectScenarioNeverStaysOffByTwo() {
+        // The field failure: a "down one" burst where two of three presses were swallowed.
+        var r = Run(levels: 4, at: 0, effects: [1, 0, 0, 1, 1, 1])
+        r.turn(1); r.turn(1); r.turn(1)   // up to level 3
+        r.run()
+        XCTAssertEqual(r.cursor.level, 3)
+        XCTAssertEqual(r.controller.shownIndex, 3)
     }
 
-    func testQuickTurnCoalescesIntoOneBurstToTheFinalTarget() {
-        var c = controller(at: 0)
-        for i in 0..<3 { XCTAssertEqual(c.detent(1, now: 2000 + Int64(i) * 40), .moved(i + 1)) }
-        XCTAssertEqual(c.plan(now: 2080 + rest), 3)
-        XCTAssertEqual(c.target, 3)
+    func testANewDetentDuringTheLoopOnlyMovesTheTarget() {
+        var r = Run(levels: 6, at: 0)
+        for _ in 0..<4 { r.turn(1) }
+        r.run(for: 250)   // loop under way, not finished
+        XCTAssertEqual(r.controller.target, 4)
+        r.turn(1)         // knob again while the loop works
+        XCTAssertEqual(r.controller.target, 5)
+        r.run()
+        XCTAssertEqual(r.cursor.level, 5)
+        XCTAssertNil(r.controller.target)
     }
 
-    func testTurningUpThenBackDownCancelsOut() {
-        var c = controller(at: 2)
-        _ = c.detent(1, now: 2000)
-        _ = c.detent(-1, now: 2050)
-        XCTAssertEqual(c.plan(now: 2050 + rest), 0)
-        XCTAssertNil(c.target)
-        XCTAssertEqual(c.shownIndex, 2)
+    func testTurningBackToWhereCursorIsEndsWithoutAPress() {
+        var r = Run(levels: 4, at: 1)
+        r.turn(1)
+        r.turn(-1)
+        r.run()
+        XCTAssertEqual(r.cursor.presses, 0)
+        XCTAssertEqual(r.controller.shownIndex, 1)
     }
 
-    func testClampsAtBothEndsWithoutWrapping() {
-        var c = controller(at: 4)
-        XCTAssertEqual(c.detent(1, now: 2000), .atEdge)
-        XCTAssertNil(c.target)
-        var d = controller(at: 0)
-        XCTAssertEqual(d.detent(-1, now: 2000), .atEdge)
-        XCTAssertEqual(d.plan(now: 2000 + rest), 0)
+    func testTheTargetClampsAtBothEnds() {
+        var r = Run(levels: 3, at: 2)
+        XCTAssertEqual(r.controller.detent(1, now: r.now), .atEdge)
+        var low = Run(levels: 3, at: 0)
+        XCTAssertEqual(low.controller.detent(-1, now: low.now), .atEdge)
+        XCTAssertNil(low.controller.target)
+        r.turn(-1)
+        XCTAssertEqual(r.controller.target, 1)
     }
 
-    func testClampsWhileTheTargetIsAlreadyAtTheEnd() {
-        var c = controller(at: 3)
-        XCTAssertEqual(c.detent(1, now: 2000), .moved(4))
-        XCTAssertEqual(c.detent(1, now: 2040), .atEdge)
-        XCTAssertEqual(c.target, 4)
-    }
-
-    func testTargetMovedMidBurstReplansFromTheAppliedLevelAfterTheAck() {
-        var c = controller(at: 0)
-        _ = c.detent(1, now: 2000)
-        _ = c.detent(1, now: 2040)
-        let t = 2040 + rest
-        XCTAssertEqual(c.plan(now: t), 2)
-        // the knob keeps turning while the two presses are in flight
-        XCTAssertEqual(c.detent(1, now: t + 50), .moved(3))
-        XCTAssertEqual(c.plan(now: t + 50 + rest), 0, "still in flight")
-        c.delivered(succeeded: 2, now: t + 100)
-        XCTAssertEqual(c.applied, 2)
-        XCTAssertEqual(c.plan(now: t + 100 + rest), 1, "only the missing level is sent")
-    }
-
-    func testPartialAckAdvancesOnlyWhatLanded() {
-        var c = controller(at: 0)
-        _ = c.detent(1, now: 2000)
-        _ = c.detent(1, now: 2010)
-        _ = c.detent(1, now: 2020)
-        XCTAssertEqual(c.plan(now: 2020 + rest), 3)
-        c.delivered(succeeded: 1, now: 2500)
-        XCTAssertEqual(c.applied, 1)
-        XCTAssertEqual(c.plan(now: 2500 + rest), 2)
-    }
-
-    func testDownwardBurstWrapsAppliedLikeCursor() {
-        var c = controller(at: 3)
-        _ = c.detent(-1, now: 2000)
-        XCTAssertEqual(c.plan(now: 2000 + rest), 4)
-        c.delivered(succeeded: 4, now: 2300)
-        XCTAssertEqual(c.applied, 2)
-    }
-
-    func testStaleReadingIsIgnoredWhilePressesAreInFlightAndWhileSettling() {
-        var c = controller(at: 1)
-        _ = c.detent(1, now: 2000)
-        XCTAssertEqual(c.plan(now: 2000 + rest), 1)
-        XCTAssertEqual(c.observe(1, now: 2000 + rest + 20), .ignored, "in flight")
-        c.delivered(succeeded: 1, now: 2300)
-        XCTAssertEqual(c.observe(1, now: 2300 + settle - 1), .ignored, "settling")
-        XCTAssertEqual(c.shownIndex, 2)
-        XCTAssertEqual(c.observe(2, now: 2300 + settle), .confirmed)
-        XCTAssertNil(c.target)
-        XCTAssertEqual(c.shownIndex, 2)
-    }
-
-    func testReadingWhileTheKnobRestsBeforeSendingIsIgnored() {
-        var c = controller(at: 1)
-        _ = c.detent(1, now: 2000)
-        XCTAssertEqual(c.observe(1, now: 2000 + rest + 5), .ignored, "burst still planned")
-        XCTAssertEqual(c.target, 2)
-    }
-
-    func testMismatchAfterSettleRetriesTwiceThenAdoptsTheReading() {
-        var c = controller(at: 1)
-        _ = c.detent(1, now: 2000)
-        var t: Int64 = 2000 + rest
-        XCTAssertEqual(c.plan(now: t), 1)
-        for attempt in 1...EffortController.maxRetries {
-            c.delivered(succeeded: 1, now: t)
-            t += settle
-            let (result, end) = observeStable(&c, 1, at: t, hold: EffortController.staleStableMs)
-            XCTAssertEqual(result, .retry, "attempt \(attempt)")
-            XCTAssertEqual(c.shownIndex, 2, "the ring keeps showing the target")
-            XCTAssertEqual(c.applied, 1, "applied follows Cursor's real value")
-            t = end + rest
-            XCTAssertEqual(c.plan(now: t), 1)
+    func testGivesUpAfterTwiceTheLevelCountAndAdoptsWhatCursorShows() {
+        var r = Run(levels: 3, at: 0, effects: Array(repeating: 0, count: 40))
+        r.turn(1)
+        var gaveUp: EffortController.Action?
+        let end = r.now + 60_000
+        while r.now < end, gaveUp == nil {
+            r.now += 25
+            _ = r.controller.observe(r.cursor.level, now: r.now)
+            switch r.controller.next(now: r.now) {
+            case .press: r.controller.pressSent(now: r.now); r.cursor.press()
+            case .gaveUp(let level): gaveUp = .gaveUp(level: level)
+            default: break
+            }
         }
-        c.delivered(succeeded: 1, now: t)
-        t += settle
-        XCTAssertEqual(observeStable(&c, 1, at: t, hold: EffortController.staleStableMs).0, .gaveUp(1))
-        XCTAssertNil(c.target)
-        XCTAssertEqual(c.shownIndex, 1)
+        XCTAssertEqual(gaveUp, .gaveUp(level: 0))
+        XCTAssertEqual(r.cursor.presses, 6)   // 2 x levels
+        XCTAssertNil(r.controller.target)
+        XCTAssertEqual(r.controller.shownIndex, 0)   // the UI snaps to the observed value
     }
 
-    func testRetryThatLandsOnTheTargetIsConfirmed() {
-        var c = controller(at: 0)
-        _ = c.detent(1, now: 2000)
-        _ = c.plan(now: 2000 + rest)
-        c.delivered(succeeded: 1, now: 2300)
-        let (first, end) = observeStable(&c, 0, at: 2300 + settle, hold: EffortController.staleStableMs)
-        XCTAssertEqual(first, .retry)
-        let resend = end + rest
-        XCTAssertEqual(c.plan(now: resend), 1)
-        c.delivered(succeeded: 1, now: resend)
-        XCTAssertEqual(c.observe(1, now: resend + settle), .confirmed)
-        XCTAssertNil(c.target)
+    func testCoalescesTheKnobBeforeActing() {
+        var c = EffortController(levels: 4)
+        _ = c.observe(0, now: 0)
+        _ = c.detent(1, now: 1000)
+        XCTAssertEqual(c.next(now: 1100), .none)
+        XCTAssertEqual(c.next(now: 1000 + EffortController.coalesceMs), .press)
     }
 
-    func testReadingDifferentFromTheTargetButNotFromAppliedIsAReadingOfTheLastBurst() {
-        // the knob moved on while the previous burst settled: verify against what was sent
-        var c = controller(at: 0)
-        _ = c.detent(1, now: 2000)
-        _ = c.plan(now: 2000 + rest)
-        c.delivered(succeeded: 1, now: 2300)
-        _ = c.detent(1, now: 2400)
-        XCTAssertEqual(c.observe(1, now: 2300 + settle + 200), .confirmed)
-        XCTAssertEqual(c.target, 2, "the new target survives")
-        XCTAssertEqual(c.plan(now: 2400 + rest + settle), 1)
+    func testUnknownLevelAsksForAReadingAndKeepsTheTurn() {
+        var c = EffortController(levels: 4)
+        XCTAssertEqual(c.detent(1, now: 0), .needsReading)
+        XCTAssertEqual(c.observe(1, now: 100), .adopted(1))
+        XCTAssertEqual(c.target, 2)
+        XCTAssertEqual(c.next(now: 400), .press)
     }
 
-    func testExternalChangeIsAdoptedWhenIdle() {
-        var c = controller(at: 1)
-        XCTAssertEqual(c.observe(3, now: 5000), .adopted(3))
+    func testUnreadableAndOutOfRangeReadingsAreIgnored() {
+        var c = EffortController(levels: 4)
+        XCTAssertEqual(c.observe(nil, now: 0), .unreadable)
+        XCTAssertEqual(c.observe(9, now: 0), .unreadable)
+        XCTAssertNil(c.observed)
+    }
+
+    func testHandChangesWhenIdleAreAdopted() {
+        var c = EffortController(levels: 4)
+        _ = c.observe(1, now: 0)
+        XCTAssertEqual(c.observe(3, now: 10_000), .adopted(3))
         XCTAssertEqual(c.shownIndex, 3)
-        XCTAssertEqual(c.observe(3, now: 5500), .unchanged)
+        XCTAssertEqual(c.observe(3, now: 10_500), .unchanged)
     }
 
-    func testUnknownLevelWaitsForAReadingThenAppliesTheTurn() {
-        var c = EffortController(levels: 5)
-        XCTAssertEqual(c.detent(-1, now: 2000), .needsReading)
-        XCTAssertEqual(c.plan(now: 2000 + rest), 0, "never a blind press")
-        XCTAssertTrue(c.wantsReading(now: 2100))
-        XCTAssertEqual(c.observe(3, now: 2000 + rest), .adopted(3))
-        XCTAssertEqual(c.target, 2)
-        XCTAssertEqual(c.plan(now: 2000 + rest), 4)
+    func testTheChangeAfterAPressReportsItsLatency() {
+        var c = EffortController(levels: 4)
+        _ = c.observe(0, now: 0)
+        _ = c.detent(1, now: 0)
+        XCTAssertEqual(c.next(now: 300), .press)
+        c.pressSent(now: 300)
+        XCTAssertEqual(c.observe(0, now: 400), .unchanged)
+        XCTAssertEqual(c.observe(1, now: 450), .changed(from: 0, to: 1, latencyMs: 150))
+        XCTAssertEqual(c.next(now: 500), .finished(level: 1, unverified: false))
     }
 
-    func testUnknownLevelGivesUpWhenNothingCanBeRead() {
-        var c = EffortController(levels: 5)
-        _ = c.detent(1, now: 2000)
-        XCTAssertEqual(c.tick(now: 2000 + EffortController.unknownTimeoutMs), .unknownGaveUp)
-        XCTAssertFalse(c.wantsReading(now: 9000))
-        XCTAssertEqual(c.plan(now: 9000), 0)
+    func testALateChangeAfterTheTimeoutIsStillObservedAndNotReplayedBlindly() {
+        var c = EffortController(levels: 4)
+        _ = c.observe(0, now: 0)
+        _ = c.detent(1, now: 0)
+        _ = c.next(now: 300)
+        c.pressSent(now: 300)
+        XCTAssertEqual(c.next(now: 300 + EffortController.axChangeTimeoutMs - 1), .none)
+        _ = c.observe(1, now: 300 + EffortController.axChangeTimeoutMs - 10)   // lands just before the timeout
+        XCTAssertEqual(c.next(now: 300 + EffortController.axChangeTimeoutMs), .finished(level: 1, unverified: false))
     }
 
-    func testNoStoredValueMeansTheFirstPressLandsOnTheFirstLevel() {
-        var c = EffortController(levels: 5)
-        XCTAssertEqual(c.observe(EffortController.unset, now: 1000), .adopted(EffortController.unset))
-        XCTAssertNil(c.shownIndex)
-        XCTAssertEqual(c.detent(-1, now: 2000), .atEdge)
-        XCTAssertEqual(c.detent(1, now: 2000), .moved(0))
-        XCTAssertEqual(c.plan(now: 2000 + rest), 1)
-        c.delivered(succeeded: 1, now: 2300)
-        XCTAssertEqual(c.applied, 0)
-        var d = EffortController(levels: 5)
-        _ = d.observe(EffortController.unset, now: 1000)
-        _ = d.detent(1, now: 2000)
-        _ = d.detent(1, now: 2010)
-        _ = d.detent(1, now: 2020)
-        XCTAssertEqual(d.plan(now: 2020 + rest), 3)
+    // MARK: Direct selection
+
+    func testDirectSelectionComesFirstAndIsConfirmedByTheObservedLevel() {
+        var r = Run(levels: 4, at: 0)
+        r.controller.directAllowed = true
+        r.directResult = { $0 }
+        r.turn(1); r.turn(1); r.turn(1)
+        r.run()
+        XCTAssertEqual(r.directCalls, [3])
+        XCTAssertEqual(r.cursor.presses, 0)
+        XCTAssertEqual(r.cursor.level, 3)
+        XCTAssertNil(r.controller.target)
     }
 
-    func testTurnRememberedWhileUnknownIsAppliedFromTheFirstReading() {
-        var c = EffortController(levels: 5)
-        _ = c.detent(1, now: 2000)
-        _ = c.detent(1, now: 2010)
-        XCTAssertEqual(c.observe(EffortController.unset, now: 2010 + rest), .adopted(EffortController.unset))
-        XCTAssertEqual(c.target, 0)
+    func testAFailedDirectRouteFallsBackToPressesAndIsNotRetried() {
+        var r = Run(levels: 4, at: 0)
+        r.controller.directAllowed = true
+        r.turn(1); r.turn(1)
+        r.run()
+        XCTAssertEqual(r.directCalls, [2])   // once per run
+        XCTAssertEqual(r.cursor.level, 2)
+        XCTAssertEqual(r.cursor.presses, 2)
     }
 
-    func testAbandonedBurstDoesNotMoveTheTracker() {
-        var c = controller(at: 1)
-        _ = c.detent(1, now: 2000)
-        XCTAssertEqual(c.plan(now: 2000 + rest), 1)
-        c.abandon()
-        XCTAssertEqual(c.applied, 1)
-        XCTAssertNil(c.target)
+    func testADirectSelectionThatLandsElsewhereIsFinishedWithPresses() {
+        var r = Run(levels: 5, at: 0)
+        r.controller.directAllowed = true
+        r.directResult = { _ in 1 }   // lands on the wrong level
+        r.turn(1); r.turn(1); r.turn(1)
+        r.run()
+        XCTAssertEqual(r.cursor.level, 3)
+        XCTAssertEqual(r.cursor.presses, 2)
+        XCTAssertEqual(r.directCalls.count, 1)
+    }
+
+    func testDirectIsOffWhenNotAllowed() {
+        var r = Run(levels: 4, at: 0)
+        r.turn(1)
+        r.run()
+        XCTAssertTrue(r.directCalls.isEmpty)
+    }
+
+    func testDirectWithOnlyTheDatabaseTrustsADeliveredSelectionAfterTheTimeout() {
+        var c = EffortController(levels: 4)
+        _ = c.observe(0, now: 0, source: .database)
+        c.directAllowed = true
+        _ = c.detent(1, now: 0)
+        XCTAssertEqual(c.next(now: 300), .direct(1))
+        c.directSent(now: 300)
+        XCTAssertEqual(c.next(now: 300 + EffortController.dbDirectTimeoutMs - 1), .none)
+        XCTAssertEqual(c.next(now: 300 + EffortController.dbDirectTimeoutMs), .finished(level: 1, unverified: true))
+        XCTAssertEqual(c.observed, 1)
+    }
+
+    // MARK: Database only (low confidence)
+
+    func testDatabaseOnlyKeepsOnePressAtATimeWithAGap() {
+        var r = Run(levels: 4, at: 0, source: .database)
+        r.turn(1); r.turn(1); r.turn(1)
+        r.run()
+        XCTAssertEqual(r.cursor.level, 3)
+        XCTAssertEqual(r.cursor.presses, 3)
+        XCTAssertTrue(zip(r.pressTimes, r.pressTimes.dropFirst()).allSatisfy { $1 - $0 >= EffortController.dbMinGapMs })
+    }
+
+    func testAStaleDatabaseReadingRightAfterARunDoesNotRevertTheDisplay() {
+        var c = EffortController(levels: 4)
+        _ = c.observe(0, now: 0, source: .database)
+        _ = c.detent(1, now: 0)
+        XCTAssertEqual(c.next(now: 300), .press)
+        c.pressSent(now: 300)
+        _ = c.observe(1, now: 400, source: .database)
+        XCTAssertEqual(c.next(now: 500), .finished(level: 1, unverified: false))
+        XCTAssertEqual(c.observe(0, now: 600, source: .database), .unchanged)   // lagging database
         XCTAssertEqual(c.shownIndex, 1)
-        XCTAssertEqual(c.inFlight, 0)
+        XCTAssertEqual(c.observe(0, now: 500 + EffortController.dbQuietMs + 1, source: .database), .adopted(0))
     }
 
-    func testVerificationTimeoutTrustsTheAckedPresses() {
-        var c = controller(at: 1)
-        _ = c.detent(1, now: 2000)
-        _ = c.plan(now: 2000 + rest)
-        c.delivered(succeeded: 1, now: 2300)
-        XCTAssertTrue(c.wantsReading(now: 2300 + settle))
-        XCTAssertEqual(c.tick(now: 2300 + EffortController.verifyTimeoutMs), .verificationTimedOut)
-        XCTAssertEqual(c.shownIndex, 2)
-        XCTAssertFalse(c.isBusy)
+    // MARK: No readings at all
+
+    func testWithoutAnyReadingTheLocalCounterAdvances() {
+        var c = EffortController(levels: 4)
+        c.assumeUnset()
+        XCTAssertEqual(c.detent(1, now: 0), .moved(0))
+        XCTAssertEqual(c.next(now: 300), .press)
+        c.pressSent(now: 300)
+        XCTAssertEqual(c.observed, 0)
+        XCTAssertEqual(c.next(now: 400), .finished(level: 0, unverified: false))
     }
 
-    func testUnreadableReadingsAreIgnored() {
-        var c = controller(at: 1)
-        XCTAssertEqual(c.observe(nil, now: 5000), .ignored)
-        XCTAssertEqual(c.observe(9, now: 5000), .ignored)
+    func testFromUnsetTheFirstPressLandsOnTheFirstLevelAndLowerTurnsStop() {
+        var c = EffortController(levels: 3)
+        _ = c.observe(EffortController.unset, now: 0)
+        XCTAssertEqual(c.detent(-1, now: 0), .atEdge)
+        XCTAssertEqual(c.detent(1, now: 0), .moved(0))
     }
 
-    func testModelWithoutAParameterNeverMoves() {
-        var none = EffortController(levels: 0)
-        XCTAssertEqual(none.detent(1, now: 0), .unsupported)
-        var one = EffortController(levels: 1)
-        XCTAssertEqual(one.detent(-1, now: 0), .unsupported)
-        XCTAssertEqual(one.plan(now: 1000), 0)
+    func testGivesUpWaitingForAFirstReading() {
+        var c = EffortController(levels: 4)
+        _ = c.detent(1, now: 0)
+        XCTAssertEqual(c.tick(now: 1000), .none)
+        XCTAssertEqual(c.tick(now: EffortController.unknownTimeoutMs), .unknownGaveUp)
     }
 
-    func testResetForgetsEverything() {
-        var c = controller(at: 2)
-        _ = c.detent(1, now: 2000)
-        c.reset(levels: 3)
-        XCTAssertEqual(c.levels, 3)
-        XCTAssertNil(c.applied)
-        XCTAssertNil(c.target)
-        XCTAssertFalse(c.isBusy)
-    }
-
-    func testThreeLevelModelGoesDownWithTwoPresses() {
-        var c = controller(levels: 3, at: 2)
-        _ = c.detent(-1, now: 2000)
-        XCTAssertEqual(c.plan(now: 2000 + rest), 2)
-    }
-
-    func testBurstsThatNeverLandStopAfterTheRetries() {
-        var c = controller(at: 1)
-        _ = c.detent(1, now: 2000)
-        var t: Int64 = 2000 + rest
-        for _ in 0...EffortController.maxRetries {
-            XCTAssertEqual(c.plan(now: t), 1)
-            c.delivered(succeeded: 0, now: t)
-            t += settle
-            XCTAssertEqual(c.observe(1, now: t), .confirmed)   // Cursor still holds the old level
-            t += rest
-        }
-        XCTAssertEqual(c.plan(now: t), 0)
-        XCTAssertNil(c.target)
-        XCTAssertEqual(c.shownIndex, 1)
-    }
-
-    // MARK: - Stale readings and unknown deliveries (the "jumps of two levels" of the field video)
-
-    /// Four levels, Cursor at Low, knob raised to High: one burst of two presses, acked.
-    private let ack: Int64 = 2400
-
-    private func ackedBurstLowToHigh() -> EffortController {
-        var c = controller(levels: 4, at: 0)
-        _ = c.detent(1, now: 2000)
-        _ = c.detent(1, now: 2010)
-        XCTAssertEqual(c.plan(now: 2010 + rest), 2)
-        c.delivered(succeeded: 2, now: ack)
-        return c
-    }
-
-    func testOneLaggingReadingNeverReplaysTheBurst() {
-        var c = ackedBurstLowToHigh()
-        // the database still says Low (it writes late): one sighting must not act
-        XCTAssertEqual(c.observe(0, now: ack + settle), .ignored)
-        XCTAssertFalse(c.lastNote.isEmpty)
-        XCTAssertEqual(c.plan(now: ack + settle + rest), 0, "no second burst while the reading is doubtful")
-        XCTAssertEqual(c.observe(2, now: ack + settle + 250), .confirmed, "the database caught up")
-        XCTAssertNil(c.target)
-        XCTAssertEqual(c.plan(now: ack + settle + 250 + rest), 0)
-        XCTAssertEqual(c.shownIndex, 2)
-    }
-
-    func testDatabaseLaggingForAWhileStillDoesNotTriggerARetry() {
-        var c = ackedBurstLowToHigh()
-        XCTAssertEqual(c.observe(0, now: ack + settle), .ignored)
-        XCTAssertEqual(c.observe(0, now: ack + settle + EffortController.staleStableMs - 1), .ignored,
-                       "the old level stays suspicious until it was stable for a long time")
-        XCTAssertEqual(c.observe(2, now: ack + settle + EffortController.staleStableMs), .confirmed)
-        XCTAssertNil(c.target)
-    }
-
-    func testReadingThatStaysDifferentAndIsNotTheOldLevelRetriesAfterAShortHold() {
-        var c = ackedBurstLowToHigh()
-        let start = ack + settle
-        XCTAssertEqual(c.observe(1, now: start), .ignored, "first sighting")
-        XCTAssertEqual(c.observe(1, now: start + EffortController.stableMs - 1), .ignored)
-        XCTAssertEqual(c.observe(1, now: start + EffortController.stableMs), .retry)
-        XCTAssertEqual(c.applied, 1)
-        XCTAssertEqual(c.plan(now: start + EffortController.stableMs + rest), 1)
-    }
-
-    func testReadingThatChangesBetweenSightingsRestartsTheHold() {
-        var c = ackedBurstLowToHigh()
-        let start = ack + settle
-        XCTAssertEqual(c.observe(1, now: start), .ignored)
-        XCTAssertEqual(c.observe(3, now: start + 400), .ignored, "another value: a new first sighting")
-        XCTAssertEqual(c.observe(3, now: start + 400 + EffortController.stableMs - 1), .ignored)
-        XCTAssertEqual(c.observe(3, now: start + 400 + EffortController.stableMs), .retry)
-    }
-
-    func testSampleTakenBeforeTheSettleWindowEndedIsIgnoredEvenIfHandledLater() {
-        var c = ackedBurstLowToHigh()
-        let late = ack + settle + 300
-        XCTAssertEqual(c.observe(0, now: late, takenAt: ack + settle - 50), .ignored)
-        XCTAssertTrue(c.lastNote.contains("sampled before"))
-        XCTAssertEqual(c.observe(2, now: late, takenAt: ack + settle), .confirmed)
-    }
-
-    func testTimeoutNeverReplaysTheBurstAndRereadsTheLevel() {
-        var c = controller(at: 1)
-        _ = c.detent(1, now: 2000)
-        XCTAssertEqual(c.plan(now: 2000 + rest), 1)
-        let t: Int64 = 2000 + rest + 4000
-        c.deliveryUnknown(now: t)
-        XCTAssertNil(c.applied, "the presses may have landed")
-        XCTAssertEqual(c.inFlight, 0)
-        XCTAssertTrue(c.isBusy)
-        XCTAssertEqual(c.shownIndex, 2, "the ring keeps showing the target")
-        XCTAssertEqual(c.plan(now: t + rest), 0, "never planned from an unknown level")
-        XCTAssertFalse(c.wantsReading(now: t + settle))
-        let readAt = t + settle + EffortController.staleStableMs
-        XCTAssertTrue(c.wantsReading(now: readAt))
-        XCTAssertEqual(c.observe(2, now: readAt), .ignored, "first sighting")
-        XCTAssertEqual(c.observe(2, now: readAt + EffortController.stableMs), .confirmed, "the burst had landed")
-        XCTAssertNil(c.target)
-        XCTAssertEqual(c.applied, 2)
-        XCTAssertEqual(c.plan(now: readAt + 2000), 0)
-    }
-
-    func testTimeoutThatDidNotLandReplansFromTheRealLevel() {
-        var c = controller(at: 1)
-        _ = c.detent(1, now: 2000)
-        XCTAssertEqual(c.plan(now: 2000 + rest), 1)
-        let t: Int64 = 7000
-        c.deliveryUnknown(now: t)
-        let readAt = t + settle + EffortController.staleStableMs
-        XCTAssertEqual(c.observe(1, now: readAt), .ignored)
-        XCTAssertEqual(c.observe(1, now: readAt + EffortController.stableMs), .adopted(1))
-        XCTAssertEqual(c.plan(now: readAt + EffortController.stableMs + rest), 1, "one press, from the level Cursor holds")
-    }
-
-    func testReadingSampledBeforeTheResyncWindowEndsIsIgnored() {
-        var c = controller(at: 1)
-        _ = c.detent(1, now: 2000)
-        _ = c.plan(now: 2000 + rest)
-        let t: Int64 = 7000
-        c.deliveryUnknown(now: t)
-        XCTAssertEqual(c.observe(1, now: t + 10_000, takenAt: t + 100), .ignored)
-        XCTAssertNil(c.applied)
-    }
-
-    func testResyncThatNeverGetsAReadingEndsWithoutAGuess() {
-        var c = controller(at: 1)
-        _ = c.detent(1, now: 2000)
-        _ = c.plan(now: 2000 + rest)
-        let t: Int64 = 7000
-        c.deliveryUnknown(now: t)
-        XCTAssertEqual(c.tick(now: t + EffortController.verifyTimeoutMs), .verificationTimedOut)
-        XCTAssertFalse(c.isBusy)
-        XCTAssertNil(c.applied)
-        XCTAssertNil(c.target)
-        XCTAssertEqual(c.plan(now: t + 9000), 0)
-    }
-
-    func testRepeatedTimeoutsStopPressing() {
-        var c = controller(at: 1)
-        _ = c.detent(1, now: 2000)
-        var t: Int64 = 2000 + rest
-        for _ in 0...EffortController.maxRetries {
-            XCTAssertEqual(c.plan(now: t), 1)
-            c.deliveryUnknown(now: t)
-            t += settle + EffortController.staleStableMs
-            _ = c.observe(1, now: t)
-            _ = c.observe(1, now: t + EffortController.stableMs)   // never landed
-            t += EffortController.stableMs + rest
-        }
-        XCTAssertEqual(c.plan(now: t), 0)
-        XCTAssertNil(c.target)
-    }
-
-    func testLevelsKeepWorkingAfterAResync() {
-        var c = controller(levels: 4, at: 0)
-        _ = c.detent(1, now: 2000)
-        _ = c.plan(now: 2000 + rest)
-        c.deliveryUnknown(now: 3000)
-        let readAt: Int64 = 3000 + settle + EffortController.staleStableMs
-        _ = c.observe(1, now: readAt)
-        XCTAssertEqual(c.observe(1, now: readAt + EffortController.stableMs), .confirmed)
-        XCTAssertEqual(c.detent(1, now: readAt + 1000), .moved(2))
-        XCTAssertEqual(c.plan(now: readAt + 1000 + rest), 1)
+    func testUnsupportedModelsHaveNothingToTurn() {
+        var c = EffortController(levels: 1)
+        XCTAssertEqual(c.detent(1, now: 0), .unsupported)
     }
 }

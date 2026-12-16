@@ -6,7 +6,38 @@ import Foundation
 public struct EffortParameter: Codable, Equatable, Sendable {
     public var id: String
     public var values: [String]
-    public init(id: String, values: [String]) { self.id = id; self.values = values }
+    /// Display name of each value as Cursor's UI shows it ("Extra High"); same count as `values`.
+    public var labels: [String]
+    /// Display name of the parameter itself ("Effort"), when the catalog carries one.
+    public var title: String?
+
+    public init(id: String, values: [String], labels: [String]? = nil, title: String? = nil) {
+        self.id = id
+        self.values = values
+        if let labels, labels.count == values.count {
+            self.labels = zip(labels, values).map { $0.isEmpty ? Self.defaultLabel(for: $1) : $0 }
+        } else {
+            self.labels = values.map(Self.defaultLabel(for:))
+        }
+        self.title = title
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, values, labels, title }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try c.decode(String.self, forKey: .id), values: try c.decode([String].self, forKey: .values),
+                  labels: try c.decodeIfPresent([String].self, forKey: .labels),
+                  title: try c.decodeIfPresent(String.self, forKey: .title))
+    }
+
+    /// "xhigh" -> "Extra High", "low" -> "Low", "extra-high" -> "Extra High".
+    public static func defaultLabel(for value: String) -> String {
+        let lower = value.lowercased()
+        if lower == "xhigh" { return "Extra High" }
+        return lower.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
+            .split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+    }
 
     /// Where `value` sits in `values`, or nil when absent/unknown.
     public func index(of value: String?) -> Int? {
@@ -27,22 +58,35 @@ public struct EffortParameter: Codable, Equatable, Sendable {
         guard let defs = modelEntry["parameterDefinitions"] as? [[String: Any]] else { return nil }
         for def in defs where (def["isCycleableByHotkey"] as? Bool) == true {
             guard let id = def["id"] as? String, let type = def["parameterType"] as? [String: Any] else { continue }
-            var values: [String] = []
+            var entries: [(value: String, label: String)] = []
             if let e = type["enumParameter"] as? [String: Any] {
-                values = allowedValues(e["values"])
+                entries = allowedValues(e["values"])
             } else if let b = type["booleanParameter"] as? [String: Any] {
-                values = allowedValues(b["values"])
-                if values.isEmpty { values = ["false", "true"] }
+                entries = allowedValues(b["values"])
+                if entries.isEmpty { entries = [("false", ""), ("true", "")] }
             }
-            if values.count > 1 { return EffortParameter(id: id, values: values) }
+            if entries.count > 1 {
+                return EffortParameter(id: id, values: entries.map(\.value), labels: entries.map(\.label),
+                                       title: displayText(def))
+            }
         }
         return nil
     }
 
-    private static func allowedValues(_ raw: Any?) -> [String] {
+    /// The catalog does not document which key carries the label, so the usual ones are tried.
+    private static let labelKeys = ["displayName", "label", "name", "title", "clientDisplayName", "display_name"]
+
+    private static func displayText(_ dict: [String: Any]) -> String? {
+        for key in labelKeys {
+            if let text = dict[key] as? String, !text.trimmingCharacters(in: .whitespaces).isEmpty { return text }
+        }
+        return nil
+    }
+
+    private static func allowedValues(_ raw: Any?) -> [(value: String, label: String)] {
         (raw as? [[String: Any]] ?? [])
             .filter { ($0["blockedByAdminAllowlist"] as? Bool) != true }
-            .compactMap { $0["value"] as? String }
+            .compactMap { item in (item["value"] as? String).map { ($0, displayText(item) ?? "") } }
     }
 
     /// pt-BR label for a parameter value ("xhigh" -> "Extra alto").
