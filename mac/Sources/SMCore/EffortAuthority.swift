@@ -63,6 +63,8 @@ public struct EffortAuthority: Equatable, Sendable {
     /// An IDE reading (nil = unreadable).
     public mutating func reading(_ level: Int?, now: Int64) -> Verdict {
         guard let level else { return owner == .app ? .ignoredEcho : .follow }
+        // Readings repeat (the bar is re-read on a heartbeat): only a new value counts as another echo.
+        let isNew = level != lastReading
         lastReading = level
         switch owner {
         case .app:
@@ -70,12 +72,12 @@ public struct EffortAuthority: Equatable, Sendable {
                 endSession()
                 return .confirmed
             }
-            ignoredEchoes += 1
+            if isNew { ignoredEchoes += 1 }
             return .ignoredEcho
         case .ide:
             guard let pinned = pinnedLevel else { return .follow }
             if level != pinned, level == pinnedReading {   // the IDE still reports what it did at the timeout
-                ignoredEchoes += 1
+                if isNew { ignoredEchoes += 1 }
                 return .ignoredEcho
             }
             unpin()   // the IDE caught up, or something changed it elsewhere: follow it again

@@ -20,6 +20,8 @@ final class EffortAuthorityTests: XCTestCase {
         XCTAssertEqual(a.reading(2, now: 60), .ignoredEcho)
         XCTAssertEqual(a.reading(3, now: 70), .ignoredEcho)
         XCTAssertEqual(a.ignoredEchoes, 3)
+        XCTAssertEqual(a.reading(3, now: 75), .ignoredEcho)   // the same value read again is not another echo
+        XCTAssertEqual(a.ignoredEchoes, 3)
         XCTAssertEqual(a.displayLevel(ideLevel: 1), 3)
         XCTAssertEqual(a.reading(nil, now: 80), .ignoredEcho)
     }
