@@ -941,6 +941,14 @@ final class AppModel: ObservableObject {
         effortChanged(flash: false)
     }
 
+    /// Drops the knob session, its pinned value and the bar: the app follows the IDE again.
+    private func endKnobSession() {
+        effort.authority.cancel()
+        effortBar.cancel()
+        deferredModelChange = false
+        lightsDirty = true
+    }
+
     /// A model change read during the session is applied now.
     private func endSessionDeferrals() {
         guard deferredModelChange else { return }
@@ -1202,9 +1210,7 @@ final class AppModel: ObservableObject {
         trace(.agentChange(from: previous, to: id))
         syncEvent(.agent, "\(previous ?? "-") -> \(id ?? "-")")
         effort.controller.abandon()   // a run toward the old agent's target must not continue
-        effort.authority.cancel()     // outside a knob session the app follows the IDE again
-        effortBar.cancel()
-        deferredModelChange = false
+        endKnobSession()              // outside a knob session the app follows the IDE again
         cancelDirect()
         lastParameters = [:]
         lastSnapshotAt = 0            // titles and slots follow at once
@@ -1381,6 +1387,7 @@ final class AppModel: ObservableObject {
     /// Presses that were not sent never move the tracker.
     private func abandonEffort(_ message: String) {
         effort.controller.abandon()
+        endKnobSession()   // nothing was sent: the app's target must not stay pinned on the keyboard
         effortChanged(flash: false)
         note(message)
         beep(400, 60)
@@ -1414,6 +1421,7 @@ final class AppModel: ObservableObject {
     private func setCurrentModel(_ id: String) {
         guard id != currentModelID else { return }
         if effort.controller.isLooping, directBusy { cancelDirect() }
+        endKnobSession()   // a level kept for the previous model does not apply to this one
         currentModelID = id
         refreshEffortSupport()
     }
