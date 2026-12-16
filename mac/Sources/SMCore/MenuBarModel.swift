@@ -66,7 +66,7 @@ public enum MenuAlert: Equatable, Sendable, Identifiable {
 /// the previous native submenu did.
 public enum MenuDiagnostic: Equatable, Sendable, Identifiable, CaseIterable {
     case installHooks, installExtension, editConfig, reloadConfig
-    case diagnoseFocus, liveSource, copyEffortLog, exportAXTree, discoverCommands, beep
+    case diagnoseFocus, liveSource, copyEffortLog, syncPanel, exportAXTree, discoverCommands, beep
     case launchAtLogin
 
     public var id: Self { self }
@@ -77,7 +77,7 @@ public enum MenuDiagnostic: Equatable, Sendable, Identifiable, CaseIterable {
     public var isInformational: Bool { self == .liveSource }
 
     /// Toggle rather than a button.
-    public var isToggle: Bool { self == .launchAtLogin }
+    public var isToggle: Bool { self == .syncPanel || self == .launchAtLogin }
 
     public func title(_ input: MenuBarInput) -> String {
         switch self {
@@ -88,6 +88,7 @@ public enum MenuDiagnostic: Equatable, Sendable, Identifiable, CaseIterable {
         case .diagnoseFocus: return MenuBarStrings.diagnoseFocus
         case .liveSource: return input.liveSourceText
         case .copyEffortLog: return EffortDiagnosticsStrings.copyLogMenu
+        case .syncPanel: return MenuBarStrings.showSyncPanel
         case .exportAXTree: return MenuBarStrings.exportAXTree
         case .discoverCommands: return MenuBarStrings.discoverCommands
         case .beep: return MenuBarStrings.beep
@@ -105,6 +106,7 @@ public enum MenuDiagnostic: Equatable, Sendable, Identifiable, CaseIterable {
         case .diagnoseFocus: return "scope"
         case .liveSource: return "dot.radiowaves.left.and.right"
         case .copyEffortLog: return "doc.on.clipboard"
+        case .syncPanel: return "waveform.path.ecg"
         case .exportAXTree: return "list.bullet.indent"
         case .discoverCommands: return "terminal"
         case .beep: return "speaker.wave.2"

@@ -136,6 +136,7 @@ public enum MenuBarStrings {
     public static let exportAXTree = "Exportar árvore de Acessibilidade do Cursor"
     public static let discoverCommands = "Listar comandos do Cursor (via extensão)"
     public static let beep = "Bipar teclado"
+    public static let showSyncPanel = "Mostrar painel de sincronia"
     public static let launchAtLogin = "Abrir no login"
     public static let loginError = "Login"
     public static let activeOnKeyboard = "Ativo no teclado"

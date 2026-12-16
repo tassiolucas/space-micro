@@ -126,4 +126,10 @@ final class EffortBarSessionTests: XCTestCase {
         let normal = LightState(profile: .cursorDefault(name: "p"), slots: slots)
         XCTAssertEqual(LightFrameBuilder.frame(normal).agents, slots.lights())
     }
+
+    func testTheSingleLightLookupShowsTheBar() {
+        let bar = EffortBar.lights(level: 3, count: 6)
+        let frame = LightFrameBuilder.frame(LightState(profile: .cursorDefault(name: "p"), slots: SlotManager(), effortBar: bar))
+        for k in 0..<EffortBar.keyCount { XCTAssertEqual(frame.light(for: .key(k)), bar[k]) }
+    }
 }

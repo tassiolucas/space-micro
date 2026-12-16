@@ -144,7 +144,6 @@ public struct SyncDiagnostics: Equatable, Sendable {
 /// pt-BR labels of the sync panel.
 public enum SyncDiagnosticsStrings {
     public static let panelTitle = "Painel de sincronia"
-    public static let showPanel = "Mostrar painel de sincronia"
     public static let floating = "Sempre na frente"
     public static let copy = "Copiar"
     public static let yes = "sim"

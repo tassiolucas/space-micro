@@ -81,7 +81,9 @@ struct MenuBarPanel: View {
 
     @ViewBuilder private func diagnosticRow(_ item: MenuDiagnostic, menu: MenuBarModel) -> some View {
         let title = item.title(menu.input)
-        if item.isToggle {
+        if item == .syncPanel {
+            SyncPanelToggleRow(panel: app.syncPanel, title: title, symbol: item.symbol)
+        } else if item.isToggle {
             Toggle(isOn: $launchAtLogin) {
                 Label(title, systemImage: item.symbol).font(.callout)
             }
@@ -220,5 +222,20 @@ struct StatusDot: View {
         Circle().frame(width: 8, height: 8)
             .foregroundStyle(tone == .ok ? PlasterTheme.ok : (tone == .warn ? PlasterTheme.warn : PlasterTheme.ink3))
             .overlay(Circle().stroke((tone == .ok ? PlasterTheme.ok : Color.clear).opacity(0.25), lineWidth: 3))
+    }
+}
+
+/// "Mostrar painel de sincronia": observes the panel itself, so closing its window flips the switch back.
+private struct SyncPanelToggleRow: View {
+    @ObservedObject var panel: SyncPanelModel
+    let title: String
+    let symbol: String
+
+    var body: some View {
+        Toggle(isOn: $panel.visible) {
+            Label(title, systemImage: symbol).font(.callout)
+        }
+        .toggleStyle(.switch).controlSize(.mini)
+        .padding(.horizontal, 8).padding(.vertical, 4)
     }
 }
