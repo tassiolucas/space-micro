@@ -1,4 +1,5 @@
 import SwiftUI
+import SMCore
 
 /// Plaster segmented control of profiles 1/2/3 (design section 3, ProfileSegmented): numbered
 /// badge, name, green dot on the profile active on the keyboard. Shared by the configuration
