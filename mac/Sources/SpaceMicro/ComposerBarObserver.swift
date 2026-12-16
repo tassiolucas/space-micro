@@ -17,8 +17,8 @@ import SMCore
 ///   relevant notification; a safety poll reads only the cached elements (about 30 Hz while Cursor is in
 ///   front or the keyboard was just used, about 4 Hz otherwise). The observer's run loop source lives on
 ///   its own thread, never on the main thread. `AXMenuOpened` elements are kept briefly for the picker route.
-/// - Effort changes are published only when two consecutive reads agree and never while the picker is
-///   open (`EffortReadGate`).
+/// - Effort changes are published only when two consecutive reads agree, after a short settle around the
+///   picker (`EffortReadGate`): a level chosen by hand syncs even while Cursor keeps the picker open.
 ///
 /// All Accessibility work runs on one serial queue; results are delivered on the main queue.
 /// Unverified on a Mac: role/class/label shapes come from reading Cursor's bundle, so every decision is traced.

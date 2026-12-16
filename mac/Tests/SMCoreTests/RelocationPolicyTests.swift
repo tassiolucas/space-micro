@@ -83,12 +83,34 @@ final class EffortReadGateTests: XCTestCase {
                        "the doubt starts over")
     }
 
-    func testReadsWhileThePickerIsOpenAreHeld() {
+    func testATransientReadWhileThePickerIsOpenIsHeld() {
         var g = EffortReadGate()
         _ = g.filter(.level(1), expanded: false, now: 0)
-        XCTAssertEqual(g.filter(.level(0), expanded: true, now: 100), .hold(stable: .level(1), confirmSoon: false))
-        XCTAssertEqual(g.filter(.level(0), expanded: true, now: 130), .hold(stable: .level(1), confirmSoon: false))
+        XCTAssertEqual(g.filter(.level(0), expanded: true, now: 100), .hold(stable: .level(1), confirmSoon: true))
+        XCTAssertEqual(g.filter(.level(0), expanded: true, now: 130), .hold(stable: .level(1), confirmSoon: true))
+        XCTAssertEqual(g.filter(.level(1), expanded: true, now: 160), .pass(.level(1)), "the flicker is gone")
         XCTAssertEqual(g.stable, .level(1))
+    }
+
+    /// Cursor keeps the picker open after the user chooses a level by hand: that change must still sync,
+    /// without waiting for the menu to close.
+    func testAChoiceMadeByHandSyncsWhileThePickerStaysOpen() {
+        var g = EffortReadGate()
+        _ = g.filter(.level(1), expanded: false, now: 0)
+        XCTAssertEqual(g.filter(.level(3), expanded: true, now: 1000), .hold(stable: .level(1), confirmSoon: true))
+        XCTAssertEqual(g.filter(.level(3), expanded: true, now: 1030), .hold(stable: .level(1), confirmSoon: true))
+        XCTAssertEqual(g.filter(.level(3), expanded: true, now: 1000 + EffortReadGate.settleWhileOpenMs), .pass(.level(3)))
+        XCTAssertEqual(g.stable, .level(3))
+    }
+
+    func testAValueThatKeepsChangingWhileOpenRestartsTheSettleClock() {
+        var g = EffortReadGate()
+        _ = g.filter(.level(1), expanded: false, now: 0)
+        _ = g.filter(.level(2), expanded: true, now: 1000)
+        _ = g.filter(.level(3), expanded: true, now: 1150)
+        XCTAssertEqual(g.filter(.level(3), expanded: true, now: 1000 + EffortReadGate.settleWhileOpenMs),
+                       .hold(stable: .level(1), confirmSoon: true), "level 3 has only held for 50 ms")
+        XCTAssertEqual(g.filter(.level(3), expanded: true, now: 1150 + EffortReadGate.settleWhileOpenMs), .pass(.level(3)))
     }
 
     func testAfterThePickerClosesTheNewValueSettlesFirst() {

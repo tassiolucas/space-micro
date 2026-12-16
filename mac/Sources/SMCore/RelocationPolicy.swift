@@ -65,13 +65,17 @@ public struct RelocationPolicy<Window: Equatable> {
 
 /// Readings of the effort taken while Cursor's picker is open (or right after it closed) can show a
 /// transient value (the label re-renders, the menu's highlighted row...). The gate only lets an effort
-/// CHANGE through after two consecutive reads agree, and never while the picker is open. The first
-/// reading passes at once; the same value passes at once.
+/// CHANGE through after two consecutive reads agree: right after the picker closed, once it settled
+/// (`settleAfterCloseMs`); while the picker stays open, once the new value held for `settleWhileOpenMs`
+/// (Cursor keeps the picker open after a value is chosen by hand, and that change must still sync fast).
+/// The first reading passes at once; the same value passes at once.
 public struct EffortReadGate: Equatable, Sendable {
     public static let settleAfterCloseMs: Int64 = 150
+    public static let settleWhileOpenMs: Int64 = 200
 
     public private(set) var stable: BarEffort?
     private var candidate: BarEffort?
+    private var candidateSince: Int64 = 0
     private var wasExpanded = false
     private var closedAt: Int64 = -1_000_000
 
@@ -89,24 +93,24 @@ public struct EffortReadGate: Equatable, Sendable {
     public mutating func filter(_ effort: BarEffort, expanded: Bool, now: Int64) -> Verdict {
         if wasExpanded, !expanded { closedAt = now }
         wasExpanded = expanded
-        if expanded {
+        if let current = stable, effort == current {
             candidate = nil
-            return .hold(stable: stable, confirmSoon: false)
+            return .pass(effort)
         }
-        guard let current = stable else {
+        if stable == nil, !expanded {
             stable = effort
             return .pass(effort)
         }
-        if effort == current {
-            candidate = nil
-            return .pass(effort)
+        guard effort == candidate else {
+            candidate = effort
+            candidateSince = now
+            return .hold(stable: stable, confirmSoon: true)
         }
-        if effort == candidate, now - closedAt >= Self.settleAfterCloseMs {
-            stable = effort
-            candidate = nil
-            return .pass(effort)
-        }
-        candidate = effort
-        return .hold(stable: current, confirmSoon: true)
+        let settled = expanded ? now - candidateSince >= Self.settleWhileOpenMs
+                               : now - closedAt >= Self.settleAfterCloseMs
+        guard settled else { return .hold(stable: stable, confirmSoon: true) }
+        stable = effort
+        candidate = nil
+        return .pass(effort)
     }
 }
