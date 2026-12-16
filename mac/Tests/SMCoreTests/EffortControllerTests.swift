@@ -125,7 +125,7 @@ final class EffortControllerTests: XCTestCase {
     func testANewDetentDuringTheLoopOnlyMovesTheTarget() {
         var r = Run(levels: 6, at: 0)
         for _ in 0..<4 { r.turn(1) }
-        r.run(for: 250)   // loop under way, not finished
+        r.run(for: 120)   // loop under way (first presses sent), not finished
         XCTAssertEqual(r.controller.target, 4)
         r.turn(1)         // knob again while the loop works
         XCTAssertEqual(r.controller.target, 5)
