@@ -33,6 +33,15 @@ public struct LightFrame: Equatable, Sendable {
     }
 
     public var ringRGB: UInt32? { ring.effect == 0 || ring.brightness <= 0 ? nil : ring.rgb }
+
+    /// Light of a device control in this frame: keys and ring have LEDs, knob/joystick/touch are dark.
+    public func light(for control: ControlID) -> LightSpec {
+        switch control {
+        case .ring: return ring
+        case .key(let i): return key(i)
+        case .knob, .joystick, .touch: return .off
+        }
+    }
 }
 
 /// Live inputs of the frame.

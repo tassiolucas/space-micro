@@ -124,32 +124,9 @@ struct ProfileBar: View {
     }
 
     private var segmented: some View {
-        HStack(spacing: 0) {
-            ForEach(1...ProfileSet.profileCount, id: \.self) { n in
-                let on = vm.editor.editing == n
-                Button { vm.edit(profile: n) } label: {
-                    HStack(spacing: 7) {
-                        Text("\(n)").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
-                            .frame(width: 16, height: 16)
-                            .background(Circle().fill(on ? PlasterTheme.ink : PlasterTheme.ink3))
-                        Text(vm.editor.set.profile(number: n).name).fontWeight(.medium)
-                        if app.activeProfile == n {
-                            Circle().fill(PlasterTheme.ok).frame(width: 6, height: 6)
-                                .overlay(Circle().stroke(PlasterTheme.ok.opacity(0.25), lineWidth: 3))
-                                .accessibilityLabel("Ativo no teclado")
-                        }
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 5)
-                    .foregroundStyle(on ? PlasterTheme.ink : PlasterTheme.ink2)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(on ? PlasterTheme.raised : Color.clear)
-                        .shadow(color: .black.opacity(on ? 0.1 : 0), radius: 1, y: 1))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(on ? [.isSelected] : [])
-            }
-        }
-        .padding(2)
-        .background(PlasterTheme.plaster2, in: RoundedRectangle(cornerRadius: 9))
+        ProfileSegmented(items: (1...ProfileSet.profileCount).map { n in
+            ProfileSegmented.Item(number: n, name: vm.editor.set.profile(number: n).name,
+                                  selected: vm.editor.editing == n, activeOnDevice: app.activeProfile == n)
+        }, onSelect: { vm.edit(profile: $0) })
     }
 }

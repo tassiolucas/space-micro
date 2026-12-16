@@ -27,26 +27,10 @@ final class ConfigViewModel: ObservableObject {
     var canActivate: Bool { editor.canActivate(activeOnDevice: app.activeProfile) }
     var caption: String { StatusStripModel.editingCaption(editing: editor.editing, activeOnDevice: app.activeProfile) }
 
-    var status: StatusStripModel {
-        let level = app.effortLevel
-        return StatusStripModel(
-            deviceName: app.device?.product, transport: app.device?.transport,
-            cursorLinked: app.extensionConnected, modelLabel: app.modelLabel,
-            modeLabel: app.currentMode?.label, modeRGB: app.modeRGB,
-            effortIndex: level.index, effortCount: level.count,
-            effortLevelColors: app.effortLevelColors, battery: app.battery,
-            ideName: app.activeIDEName)
-    }
+    var status: StatusStripModel { app.statusStrip }
 
     /// Light of a control exactly as the keyboard shows it now (the frame the app sends to the device).
-    func light(for control: ControlID) -> LightSpec {
-        let frame = app.lightFrame
-        switch control {
-        case .ring: return frame.ring
-        case .key(let i): return frame.key(i)
-        default: return .off
-        }
-    }
+    func light(for control: ControlID) -> LightSpec { app.lightFrame.light(for: control) }
 
     // MARK: Intents
 

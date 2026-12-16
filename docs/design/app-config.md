@@ -106,8 +106,15 @@ Layout: toolbar (52) → status strip (46) → corpo = canvas (flex) | inspetor 
 - **Perfil**: clicar num perfil no app = **somente editar**. O botão **"Usar no teclado"** (ao lado do texto "Editando Perfil N · ativo/não está ativo no teclado") ativa o perfil no aparelho; fica desabilitado quando o perfil editado já é o ativo. O ponto verde no seletor sempre marca o perfil realmente ativo no teclado.
 - **Anel da base**: padrão = **mostra a cor do modo / nível de esforço** (azul → vermelho). **Override por perfil** para cor fixa, escolhida na seção Cor do anel (amostras + personalizada); "Restaurar padrão" volta ao automático.
 
-## 5. Menu da barra (minimalista)
-Ícone do teclado (ponto na cor do perfil). Dropdown: linha de status ("USB · Perfil 2 Revisão"), Modelo · Modo · Esforço (somente leitura), separador, **Abrir configuração… (⌘,)**, Diagnóstico ▸, Sair. Nada de mapeamento aqui.
+## 5. Menu da barra (painel gesso)
+Ícone do teclado na barra. Ao clicar abre um **painel** (`MenuBarExtra(.window)`, 320 pt, sem rolagem no estado normal) com os mesmos tokens da janela, claro e escuro. Mockup: `menubar-mockup.html`.
+1. **Cabeçalho**: ícone do app, "Space Micro", ponto de conexão + "USB · 82%" (ou "Teclado desconectado") e, à direita, a **miniatura do teclado** acesa com o mesmo `LightFrame` enviado ao aparelho (borda brilha com o anel).
+2. **Perfil no teclado**: segmented 1/2/3 igual ao da janela (versão compacta); aqui clicar **troca o perfil do aparelho** (`selectProfile`). Desabilitado sem teclado, com a dica "Conecte o teclado para trocar de perfil."
+3. **Agora** (cartão `raised`): IDE, Modelo, Modo (pílula na cor do modo), Esforço (pílulas da rampa + nome do nível), Último hook. Sem ponte do Cursor: faixa `warn` "Abra o Cursor…".
+4. **Permissões** (só quando faltam): cartão `warn` com "Permitir Acessibilidade…" (botão) e/ou "Monitoramento de Entrada" (texto com o caminho em Ajustes).
+5. **Ações** (linhas gesso: hover `plaster-1`, pressionado `plaster-2`): Abrir configuração… (⌘,), Diagnóstico ▸ (expande no próprio painel: instalar/reinstalar hooks, instalar extensão, editar/recarregar config.json, conversa em foco, fonte ao vivo (só leitura), Copiar log de sincronia, exportar árvore de Acessibilidade, listar comandos, bipar, Abrir no login), separador, Sair (⌘Q).
+6. **Rodapé**: última mensagem do app (resultado da última ação), em `ink-3`.
+Nada de mapeamento aqui. Textos em `SMCore/ConfigStrings.swift` (`MenuBarStrings`); o que cada linha mostra vem de `SMCore/MenuBarModel.swift` (testado).
 
 ## 6. Mapeamento SwiftUI / código
 Janela: `Window("Space Micro", id: "config")` aberta do `MenuBarExtra`; estado em `ConfigViewModel` (ObservableObject/`@Observable`) alimentado por `SMCore` (`Config`, `Slots`, `CursorModes`, `CursorModels`) — sem lógica em `View`. O catálogo de funções vira um enum em `SMCore` (testável); `FUNCS` do mockup é só referência. Cores/sombras vão para um `PlasterTheme.swift` (Asset Catalog + extensões). Perfis ainda não existem em `Config.swift`: precisam de modelo `Profile {id, name, targetApp, bindings[controlId], leds[controlId]}` (tarefa para o Dev). Atualizar `docs/design/mapping.md` quando houver Figma/implementação (ainda não existe).

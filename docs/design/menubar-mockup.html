@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Space Micro — Painel da barra de menus (mockup)</title>
+<style>
+/* Tokens: docs/design/app-config.md section 2 (PlasterTheme.swift). */
+.light{--plaster-0:#F6F2EB;--plaster-1:#EFEAE0;--plaster-2:#E6E0D3;--surface:#FBF9F5;--raised:#FFFFFF;--line:#DED8CB;--line-soft:#E9E4D9;
+  --ink:#2A2723;--ink-2:#6F685E;--ink-3:#716A5F;--accent:#3E6BE0;--ok:#2FA866;--warn:#E0A100;--plate:#FBF9F4;--agent:#FFFFFF;--shadow:rgba(60,48,30,.25)}
+.dark{--plaster-0:#1C1B19;--plaster-1:#262421;--plaster-2:#34312D;--surface:#23211F;--raised:#2C2A27;--line:#3D3A35;--line-soft:#2F2D29;
+  --ink:#F2EEE6;--ink-2:#B5AEA2;--ink-3:#958E83;--accent:#7AA2FF;--ok:#4CC38A;--warn:#F0B429;--plate:#1F1F1F;--agent:#525252;--shadow:rgba(0,0,0,.55)}
+*{box-sizing:border-box;margin:0}
+body{font:13px/1.35 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;background:linear-gradient(135deg,#bfb6a3,#6f6857);min-height:100vh;padding:28px;display:flex;flex-direction:column;align-items:center;gap:18px}
+h1{font-size:15px;color:#fff;font-weight:600;text-shadow:0 1px 2px rgba(0,0,0,.3)}
+.row{display:flex;gap:40px;align-items:flex-start;flex-wrap:wrap;justify-content:center}
+.col{display:flex;flex-direction:column;align-items:center;gap:8px}
+.cap{color:#fff;font-size:12px;opacity:.9}
+.bar{width:360px;height:24px;border-radius:6px;display:flex;align-items:center;justify-content:flex-end;gap:14px;padding:0 12px;font-size:12px}
+.light .bar,.bar.l{background:rgba(246,242,235,.85);color:#222}
+.bar.d{background:rgba(30,30,30,.85);color:#eee}
+.bar .kb{padding:1px 6px;border-radius:4px;background:rgba(127,127,127,.3)}
+.panel{width:320px;padding:14px;border-radius:12px;background:var(--plaster-0);color:var(--ink);box-shadow:0 18px 50px var(--shadow),0 0 0 1px var(--line);display:flex;flex-direction:column;gap:12px}
+/* header */
+.hd{display:flex;align-items:center;gap:10px}
+.hd img{width:34px;height:34px;border-radius:8px}
+.hd .t{flex:1;min-width:0}.hd b{font-size:14px;font-weight:600;display:block}
+.conn{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--ink-2)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 25%,transparent)}
+.dot.off{background:var(--ink-3);box-shadow:none}
+/* mini device */
+.mini{padding:3px;border-radius:9px;background:color-mix(in srgb,var(--ring) 35%,transparent);border:1px solid color-mix(in srgb,var(--ring) 70%,transparent);box-shadow:0 0 6px color-mix(in srgb,var(--ring) 60%,transparent)}
+.mini .pl{padding:5px;border-radius:6px;background:var(--plate);display:grid;grid-template-columns:repeat(4,10px);gap:3px}
+.mini i{width:10px;height:10px;border-radius:2.5px;background:#F5F0E3;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.1)}
+.mini i.ag{background:var(--agent)}
+.mini i.lit{background:var(--c);box-shadow:0 0 3px var(--c)}
+.mini i.knob{border-radius:50%;background:#EAE2CE}
+.mini i.joy{background:radial-gradient(circle,#262626 0 3px,#E8E3D6 3.5px)}
+.mini i.touch{border-radius:50%;background:#1F1F1F}
+.dim{opacity:.5}
+/* labels, segmented */
+.sl{font-size:11px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-3);margin-bottom:6px}
+.seg{display:flex;background:var(--plaster-2);border-radius:9px;padding:2px}
+.seg button{flex:1;border:0;background:none;font:inherit;font-size:12px;font-weight:500;color:var(--ink-2);padding:5px 8px;border-radius:7px;display:flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap;overflow:hidden}
+.seg button.on{background:var(--raised);color:var(--ink);box-shadow:0 1px 1px rgba(0,0,0,.1)}
+.seg .n{width:16px;height:16px;flex:none;border-radius:50%;background:var(--ink-3);color:#fff;font-size:10px;font-weight:700;display:grid;place-items:center}
+.seg .on .n{background:var(--ink)}
+.dark .seg .on .n{color:#1C1B19}
+.seg .live{width:6px;height:6px;flex:none;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 25%,transparent)}
+.hint{font-size:11px;color:var(--ink-3);margin-top:5px}
+/* card */
+.card{background:var(--raised);border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:7px}
+.r{display:flex;align-items:center;gap:8px}
+.r small{width:74px;flex:none;font-size:11px;color:var(--ink-3)}
+.r span{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.r .muted{color:var(--ink-2);font-weight:500}
+.mode{padding:1px 9px;border-radius:99px;font-size:11px;font-weight:600;color:#fff}
+.eff{display:flex;gap:3px;margin-right:6px}.eff i{width:13px;height:6px;border-radius:3px;background:var(--line)}
+.banner{font-size:11px;padding:5px 8px;border-radius:8px;background:color-mix(in srgb,var(--warn) 18%,transparent)}
+.alert{padding:10px;border-radius:12px;background:color-mix(in srgb,var(--warn) 16%,transparent);border:1px solid color-mix(in srgb,var(--warn) 45%,transparent);font-size:11px;color:var(--ink-2);display:flex;flex-direction:column;gap:6px}
+.alert button{align-self:flex-start;border:0;border-radius:6px;background:var(--accent);color:#fff;font:inherit;font-size:12px;padding:3px 10px}
+/* actions */
+.acts{display:flex;flex-direction:column;gap:2px}
+.act{display:flex;align-items:center;gap:9px;padding:6px 8px;border-radius:8px}
+.act:hover,.act.hover{background:var(--plaster-1)}
+.act:active{background:var(--plaster-2)}
+.act .ic{width:18px;text-align:center;color:var(--ink-2);font-size:13px}
+.act .tx{flex:1}
+.act .k{font-size:11px;color:var(--ink-3)}
+.sep{height:1px;background:var(--line-soft);margin:4px 0}
+.diag{padding:6px;border-radius:12px;background:var(--surface);border:1px solid var(--line-soft);display:flex;flex-direction:column;gap:1px;font-size:12px}
+.diag .act{padding:4px 8px}.diag .sep{margin:3px 0}
+.diag .info{padding:4px 8px;color:var(--ink-3);font-size:11px}
+.tg{width:26px;height:15px;border-radius:8px;background:var(--ok);position:relative}.tg:after{content:"";position:absolute;right:2px;top:2px;width:11px;height:11px;border-radius:50%;background:#fff}
+.foot{font-size:11px;color:var(--ink-3)}
+</style>
+</head>
+<body>
+<h1>Space Micro — painel da barra de menus (320 pt). Claro e escuro, conectado; à direita, sem teclado e com Diagnóstico aberto.</h1>
+<div id="root" class="row"></div>
+<template id="panel">
+  <div class="panel">
+    <div class="hd">
+      <img src="../assets/logo-128.png" alt="">
+      <div class="t"><b>Space Micro</b><div class="conn"><span class="dot"></span><span class="line">USB · 82%</span></div></div>
+      <div class="mini" style="--ring:#3B82F6"><div class="pl"></div></div>
+    </div>
+    <div>
+      <div class="sl">Perfil no teclado</div>
+      <div class="seg">
+        <button><span class="n">1</span>Dia a dia</button>
+        <button class="on"><span class="n">2</span>Revisão<span class="live"></span></button>
+        <button><span class="n">3</span>Perfil 3</button>
+      </div>
+    </div>
+    <div>
+      <div class="sl">Agora</div>
+      <div class="card">
+        <div class="r"><small>IDE</small><span>Cursor</span></div>
+        <div class="r"><small>Modelo</small><span>Claude Sonnet 5.5</span></div>
+        <div class="r"><small>Modo</small><span class="mode" style="background:#3B82F6">Plan</span></div>
+        <div class="r"><small>Esforço</small><span class="eff"><i style="background:#3B82F6"></i><i style="background:#22C55E"></i><i style="background:#EAB308"></i><i></i></span><span>High</span></div>
+        <div class="r"><small>Último hook</small><span class="muted">stop · 14:02</span></div>
+      </div>
+    </div>
+    <div class="acts">
+      <div class="act hover"><span class="ic">⚙︎</span><span class="tx">Abrir configuração…</span><span class="k">⌘,</span></div>
+      <div class="act"><span class="ic">✚</span><span class="tx">Diagnóstico</span><span class="k">›</span></div>
+      <div class="sep"></div>
+      <div class="act"><span class="ic">⏻</span><span class="tx">Sair</span><span class="k">⌘Q</span></div>
+    </div>
+  </div>
+</template>
+<script>
+// Mini device: same 4x4 grid as SMCore/DeviceLayout; lights as LightFrame would send them.
+const GRID=['knob','ag','ag','joy','ag','ag','ag','ag','cmd','cmd','cmd','cmd','touch','cmd','cmd','cmd'];
+const LIT={1:'#3B82F6',2:'#22C55E',5:'#EAB308',8:'#3B82F6'};
+function fillMini(pl,lit){GRID.forEach((k,i)=>{const e=document.createElement('i');
+  if(k==='ag')e.className='ag';if(k==='knob')e.className='knob';if(k==='joy')e.className='joy';if(k==='touch')e.className='touch';
+  if(lit&&LIT[i]){e.classList.add('lit');e.style.setProperty('--c',LIT[i]);}pl.appendChild(e);});}
+function panel(theme,variant){
+  const col=document.createElement('div');col.className='col '+theme;
+  const bar=document.createElement('div');bar.className='bar '+(theme==='dark'?'d':'l');
+  bar.innerHTML='<span class="kb">⌨︎</span><span>Ter 16 dez 14:05</span>';col.appendChild(bar);
+  const p=document.getElementById('panel').content.firstElementChild.cloneNode(true);
+  const connected=variant!=='off';
+  fillMini(p.querySelector('.pl'),connected);
+  if(!connected){
+    p.querySelector('.dot').classList.add('off');p.querySelector('.line').textContent='Teclado desconectado';
+    p.querySelector('.mini').classList.add('dim');p.querySelector('.mini').style.setProperty('--ring','#9E9789');
+    const seg=p.querySelector('.seg');seg.classList.add('dim');
+    const h=document.createElement('div');h.className='hint';h.textContent='Conecte o teclado para trocar de perfil.';seg.after(h);
+    const card=p.querySelector('.card');
+    card.querySelectorAll('.r').forEach((r,i)=>{ if(i===1)r.lastElementChild.textContent='—';
+      if(i===2){r.lastElementChild.outerHTML='<span>—</span>';} if(i===3){r.innerHTML='<small>Esforço</small><span>—</span>';}});
+    const b=document.createElement('div');b.className='banner';b.textContent='Abra o Cursor para ver modelo, modo e esforço.';card.appendChild(b);
+    const al=document.createElement('div');al.className='alert';
+    al.innerHTML='<button>Permitir Acessibilidade…</button><span>Sem isso o Cursor não recebe Enter, esforço, modo nem as outras teclas. Ative o Space Micro na lista que abrir.</span>';
+    card.parentElement.after(al);
+    const acts=p.querySelector('.acts');acts.children[0].classList.remove('hover');
+    acts.children[1].querySelector('.k').textContent='⌄';
+    const d=document.createElement('div');d.className='diag';
+    d.innerHTML=['Instalar hooks','Instalar extensão','Editar config.json','Recarregar config.json'].map(t=>'<div class="act"><span class="ic">·</span><span class="tx">'+t+'</span></div>').join('')
+      +'<div class="sep"></div><div class="act"><span class="ic">·</span><span class="tx">Qual conversa está em foco? (copia o resultado)</span></div>'
+      +'<div class="info">Fonte ao vivo: ainda sem leitura</div>'
+      +['Copiar log de sincronia','Exportar árvore de Acessibilidade do Cursor','Listar comandos do Cursor (via extensão)','Bipar teclado'].map(t=>'<div class="act"><span class="ic">·</span><span class="tx">'+t+'</span></div>').join('')
+      +'<div class="sep"></div><div class="act"><span class="ic">⏻</span><span class="tx">Abrir no login</span><span class="tg"></span></div>';
+    acts.children[1].after(d);
+    const f=document.createElement('div');f.className='foot';f.textContent='Log de sincronia copiado para a área de transferência';p.appendChild(f);
+  }
+  col.appendChild(p);
+  const cap=document.createElement('div');cap.className='cap';
+  cap.textContent=(theme==='dark'?'Escuro':'Claro')+(connected?' · conectado (USB, Perfil 2, Plan, High)':' · sem teclado, sem Acessibilidade, Diagnóstico aberto');
+  col.appendChild(cap);return col;}
+const root=document.getElementById('root');
+root.appendChild(panel('light','on'));root.appendChild(panel('dark','on'));root.appendChild(panel('light','off'));root.appendChild(panel('dark','off'));
+</script>
+</body>
+</html>

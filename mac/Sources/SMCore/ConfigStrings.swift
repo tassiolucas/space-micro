@@ -101,3 +101,45 @@ public enum ConfigStrings {
         }
     }
 }
+
+/// pt-BR texts of the menu-bar panel.
+public enum MenuBarStrings {
+    public static let placeholder = "—"
+    public static let connected = "Conectado"
+    public static let disconnected = "Teclado desconectado"
+    public static let profilesSection = "Perfil no teclado"
+    public static let profilesDisconnectedHint = "Conecte o teclado para trocar de perfil."
+    public static let statusSection = "Agora"
+    public static let ide = "IDE"
+    public static let model = "Modelo"
+    public static let mode = "Modo"
+    public static let effort = "Esforço"
+    public static let lastHook = "Último hook"
+    public static let lightsSection = "Luzes"
+    public static let lightsCaption = "O que o teclado mostra agora"
+    public static let openConfig = ConfigStrings.openConfig
+    public static let diagnostics = "Diagnóstico"
+    public static let quit = "Sair"
+    public static let allowAccessibility = "Permitir Acessibilidade…"
+    public static let accessibilityDetail = "Sem isso o Cursor não recebe Enter, esforço, modo nem as outras teclas. Ative o Space Micro na lista que abrir."
+    public static let inputMonitoringTitle = "Monitoramento de Entrada"
+    public static let inputMonitoringDetail = "Permita “Monitoramento de Entrada” para o Space Micro em Ajustes > Privacidade e Segurança."
+    public static let installHooks = "Instalar hooks"
+    public static let reinstallHooks = "Reinstalar hooks"
+    public static let installExtension = "Instalar extensão"
+    public static let editConfig = "Editar config.json"
+    public static let reloadConfig = "Recarregar config.json"
+    public static let diagnoseFocus = "Qual conversa está em foco? (copia o resultado)"
+    public static let exportAXTree = "Exportar árvore de Acessibilidade do Cursor"
+    public static let discoverCommands = "Listar comandos do Cursor (via extensão)"
+    public static let beep = "Bipar teclado"
+    public static let launchAtLogin = "Abrir no login"
+    public static let loginError = "Login"
+    public static let activeOnKeyboard = "Ativo no teclado"
+
+    /// VoiceOver value of the "Diagnóstico" disclosure row.
+    public static func disclosure(expanded: Bool) -> String { expanded ? "aberto" : "fechado" }
+
+    /// VoiceOver label of the effort pills ("3 de 5").
+    public static func effortPills(lit: Int, of count: Int) -> String { "\(lit) de \(count)" }
+}
