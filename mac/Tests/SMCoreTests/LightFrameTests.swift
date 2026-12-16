@@ -75,12 +75,52 @@ final class LightFrameTests: XCTestCase {
 
     func testRingFlashAndCommandKeys() {
         let calm = LightFrameBuilder.frame(state(effort: 0xEF4444, mode: 0x22C55E))
-        XCTAssertNil(calm.ringRGB)
-        XCTAssertEqual(calm.ring, .off)
+        XCTAssertEqual(calm.ringRGB, 0xEF4444, "the ring always shows the effort colour")
+        XCTAssertEqual(LightFrameBuilder.frame(state(mode: 0x22C55E)).ring, .off, "no effort: ring off")
         XCTAssertNotNil(calm.keyRGB(6) ?? calm.keyRGB(7) ?? calm.keyRGB(8) ?? calm.keyRGB(9) ?? calm.keyRGB(10) ?? calm.keyRGB(11) ?? calm.keyRGB(12))
         let flash = LightFrameBuilder.frame(state(flash: 0x3B82F6))
         XCTAssertEqual(flash.ringRGB, 0x3B82F6)
         XCTAssertEqual(flash.ring.brightness, 1.0)
+    }
+
+    /// Product rule: the ring shows the effort colour. Only a colour the user picked for the ring wins.
+    func testShippedAndMigratedProfilesLetTheEffortColourShow() {
+        let legacy = Data(#"{"version":1,"profiles":[{"name":"A","keys":[],"knobPress":{"action":"enter"}}]}"#.utf8)
+        let sets = [ProfileSet.default, ProfileStore.load(nil).set, ProfileStore.load(legacy).set]
+        for set in sets {
+            for p in set.profiles {
+                let ring = LightFrameBuilder.frame(LightState(profile: p, slots: SlotManager(), effortRGB: 0xEF4444)).ring
+                XCTAssertEqual(ring.rgb, 0xEF4444, "\(p.name): no fixed ring colour unless the user chose one")
+            }
+        }
+        var chosen = profile
+        chosen.ringRGB = 0x8B5CF6
+        XCTAssertEqual(LightFrameBuilder.frame(LightState(profile: chosen, slots: SlotManager(), effortRGB: 0xEF4444)).ringRGB, 0x8B5CF6)
+    }
+
+    func testAgentKeysAlwaysShowTheirStatus() {
+        var slots = SlotManager()
+        _ = slots.toggle(1, with: conv)
+        let frame = LightFrameBuilder.frame(state(slots: slots, effort: 0xEF4444))
+        XCTAssertEqual(frame.agents, KeyLights.agentLights(profile: profile, slots: slots))
+    }
+
+    func testRingOnlyDifferences() {
+        let a = LightFrameBuilder.frame(state(effort: 0x3B82F6))
+        let b = a.withRing(LightSpec(rgb: 0xEF4444, brightness: 0.5))
+        XCTAssertTrue(b.differsOnlyInRing(from: a))
+        XCTAssertFalse(a.differsOnlyInRing(from: a), "identical frames do not differ")
+        var c = b
+        c.agents[0] = LightSpec(rgb: 0x123456)
+        XCTAssertFalse(c.differsOnlyInRing(from: a))
+    }
+
+    func testRingOnlyMessageCarriesOnlyTheAmbient() {
+        let json = DeviceCodec.ringLights(LightSpec(rgb: 0xFFFFFF, brightness: 0.5))
+        XCTAssertTrue(json.contains("\"method\":\"sm.lights\""))
+        XCTAssertTrue(json.contains("\"ambient\""))
+        XCTAssertFalse(json.contains("\"agents\""))
+        XCTAssertFalse(json.contains("\"keys\""))
     }
 
     func testKeyAccessorBounds() {

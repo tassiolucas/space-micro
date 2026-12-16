@@ -275,7 +275,7 @@ Com o app fechado (ou ~3 s sem heartbeat) o teclado é um HID comum. **Mod** = C
 |---|---|
 | Teclas de agente (status vindo dos hooks) | azul pulsando = rodando; amarelo pulsando = pergunta do agente; amarelo fixo = plano pronto; verde pulsando devagar = terminou (não visto); verde fraco = visto; vermelho pulsando rápido = erro; branco fraco = parado; apagado = sem conversa vinculada. As cores são editáveis. |
 | ⚡ | cor do modo atual (no mapa padrão) ou do esforço (se a tecla for configurada como esforço): rampa azul → verde → amarelo → laranja → vermelho |
-| Anel da base | automático: cor do **modo** (Agent verde, Plan azul, Ask amarelo, Multitask roxo, Debug vermelho); ao girar o knob, cor do **esforço** (none cinza, minimal ciano, low azul, medium verde, high amarelo, xhigh laranja, max vermelho) por ~2 s após o último clique. Uma cor fixa por perfil sobrescreve. |
+| Anel da base | sempre a cor do **esforço** atual (none cinza, minimal ciano, low azul, medium verde, high amarelo, xhigh laranja, max vermelho), com transição suave (~0,3 s) ao trocar de nível; ao trocar de **modo** pisca ~1,5 s na cor do modo (Agent verde, Plan azul, Ask amarelo, Multitask roxo, Debug vermelho). Uma cor fixa por perfil sobrescreve. |
 | Demais teclas de comando | apagadas (só acendem se o perfil der cor) |
 
 ### Janela de configuração

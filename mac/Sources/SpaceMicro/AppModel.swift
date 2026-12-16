@@ -48,8 +48,16 @@ final class AppModel: ObservableObject {
     @Published private(set) var targetIDEName = "Cursor"
     private var lastIDERefreshAt: Int64 = -1_000_000
     private static let ideRefreshEveryMs: Int64 = 1000
-    /// The agent keys as an effort bar while the knob selects a level.
-    private var effortBar = EffortBarSession()
+    /// When the knob rests (the authority's confirmation clock starts then).
+    private var knob = KnobRest()
+    /// The ring eases from one colour to the next (effort or mode change); the published frame carries it.
+    private var ringTransition = RingTransition()
+    /// The last frame sent to the keyboard (a ring-only change is sent as a small `ambient` message).
+    private var lastSentFrame: LightFrame?
+    /// How late the 20 ms main loop runs (shown in the sync panel).
+    private var loopLag = LoopLagMeter(periodMs: 20)
+    /// A knob run whose first action (direct selection or press) has not gone out yet.
+    private var firstActionPending = false
     /// A model change read from the IDE during a knob session waits for the session to end.
     private var deferredModelChange = false
     private var sync = SyncDiagnostics()
@@ -307,7 +315,7 @@ final class AppModel: ObservableObject {
         guard changed else { return }
         trace(.note("IDE resolved: \(ide.summary)"))
         syncEvent(.ide, "\(ide.resolved.name) pid=\(IDELocator.pidText(ide.pid)) db=\(ide.dbFound ? "ok" : "missing")")
-        observer.requestRelocate("ide-resolved")
+        // No relocation here: the observer re-attaches (and searches) by itself only when the pid changes.
         if dbChanged {
             lastSnapshotAt = 0
             loadCursorModels()
@@ -477,6 +485,7 @@ final class AppModel: ObservableObject {
 
     private func tick() {
         let t = now()
+        loopLag.tick(t)
         if device != nil, t - lastHello >= 1000 {
             lastHello = t
             helloID += 1
@@ -572,29 +581,38 @@ final class AppModel: ObservableObject {
     }
 
     /// Builds the frame from the live state and publishes it when it changed. Returns true on change.
+    /// The ring eases toward its target colour (`RingTransition`, ≤ 30 frames/s), and the published frame
+    /// carries the eased colour, so the keyboard, the configuration window and the menu bar show the same.
     @discardableResult
     private func refreshLightFrame(now t: Int64) -> Bool {
         var flashRGB: UInt32?
         if let flash = ringFlash {
             if t < flash.until { flashRGB = flash.rgb } else { ringFlash = nil }
         }
-        let frame = LightFrameBuilder.frame(LightState(
+        let target = LightFrameBuilder.frame(LightState(
             profile: interpreter.profile, slots: slots, statusColors: config.statusColors,
-            effortRGB: effortRGB, modeRGB: modeRGB, bindingSlot: bindingSlot, ringFlashRGB: flashRGB,
-            effortBar: effortBar.lights(now: t, colors: effortLevelColors)))
+            effortRGB: effortRGB, modeRGB: modeRGB, bindingSlot: bindingSlot, ringFlashRGB: flashRGB))
+        ringTransition.retarget(target.ring, now: t)
+        let frame = target.withRing(ringTransition.light(at: t))
         guard frame != lightFrame else { return false }
         lightFrame = frame
         return true
     }
 
+    /// Sends the current frame. A change of the ring alone (a transition step) goes out as a small
+    /// `ambient`-only message; anything else, and the periodic refresh, as the whole frame.
     private func pushLights(now t: Int64) {
-        lightsDirty = false
-        lastLightsPush = t
         refreshLightFrame(now: t)
-        keyboard.send(DeviceCodec.lights(frame: lightFrame))
+        let ringOnly = !lightsDirty && t - lastLightsPush < 2000 && lastSentFrame.map { lightFrame.differsOnlyInRing(from: $0) } == true
+        if ringOnly {
+            keyboard.send(DeviceCodec.ringLights(lightFrame.ring))
+        } else {
+            keyboard.send(DeviceCodec.lights(frame: lightFrame))
+            lastLightsPush = t
+        }
+        lightsDirty = false
+        lastSentFrame = lightFrame
         sync.ringRGB = lightFrame.ringRGB
-        sync.agentBar = EffortBar.describe(lightFrame.agents,
-                                           selected: effortBar.isActive ? EffortBar.key(forLevel: effortBar.level, count: effortBar.count) : nil)
         sync.frameSentAtMs = t
     }
 
@@ -885,9 +903,10 @@ final class AppModel: ObservableObject {
             syncEvent(.tick, "\(direction > 0 ? "+1" : "-1") \(Self.traceName(of: result))")
             switch result {
             case .moved(let level):
-                // The app owns the level from the first detent: the bar shows it at once, IDE echoes are ignored.
+                // The app owns the level from the first detent: the ring moves to it at once, IDE echoes are ignored.
                 effort.authority.knobTick(target: level, now: t)
-                if let count = effort.levelCount { effortBar.select(level: level, count: count, now: t) }
+                knob.detent(level: level, now: t)
+                firstActionPending = true
                 syncEvent(.target, describeLevel(level))
             case .needsReading: needsReading = true
             case .atEdge: beep(500, 40)
@@ -902,30 +921,32 @@ final class AppModel: ObservableObject {
             observer.requestRead("needs-reading")
             if !mirror.isBarFresh(now: t) { syncWithCursor(now: t, force: true) }
         }
-        effortChanged(flash: false)   // the ring takes the level's colour when the knob rests (commit)
+        effortChanged(flash: false)   // the ring starts moving to the target's colour now
         if device != nil { pushLights(now: t) } else { refreshLightFrame(now: t) }
     }
 
-    /// The knob session's clock: commit when the knob rests, the bar's hold, the confirmation timeout.
+    /// The knob session's clock: commit when the knob rests, the confirmation timeout.
     private func effortSessionTick(now t: Int64) {
-        switch effortBar.advance(now: t) {
-        case .committed(let level):
+        if let level = knob.advance(now: t) {
             effort.authority.commit(now: t)
             syncEvent(.commit, describeLevel(level))
-            if let rgb = effortRGB {
-                trace(.ring(rgb: rgb, reason: "effort committed \(effort.summary ?? "?")"))
-                flashRing(rgb: rgb, ms: Self.effortRingMs)
-            }
+            if let rgb = effortRGB { trace(.ring(rgb: rgb, reason: "effort committed \(effort.summary ?? "?")")) }
             if let summary = effort.summary { note("Esforço: \(summary)") }
-        case .ended:
-            lightsDirty = true
-        case nil:
-            break
         }
         if let ending = effort.authority.tick(now: t) { sessionEnded(ending) }
     }
 
-    /// The IDE never confirmed the target (or the controller gave up): log it, stop acting, keep the app's value.
+    /// The first action of a knob run went out: how long after the knob rested (target ≤ ~100 ms).
+    private func restToAction(now t: Int64) -> String {
+        guard firstActionPending else { return "" }
+        firstActionPending = false
+        let ms = max(0, t - (knob.lastDetentAt + EffortController.coalesceMs))
+        sync.restToActionMs = ms
+        trace(.note("first action \(ms) ms after the knob rested"))
+        return " +\(ms) ms after rest"
+    }
+
+    /// The IDE never confirmed the target (or the controller gave up): log it, stop acting, follow the IDE again.
     private func sessionEnded(_ ending: EffortAuthority.Ending) {
         let (reason, level): (String, Int) = {
             switch ending {
@@ -933,7 +954,7 @@ final class AppModel: ObservableObject {
             case .gaveUp(let level): return ("the controller stopped before the IDE showed the target", level)
             }
         }()
-        trace(.verification("session ended: \(reason); keeping the app's value \(describeLevel(level)) on the keyboard"))
+        trace(.verification("session ended: \(reason) (target \(describeLevel(level))); following the IDE again"))
         syncEvent(.timeout, "\(describeLevel(level)) \(reason)")
         effort.controller.abandon()
         cancelDirect()
@@ -941,10 +962,11 @@ final class AppModel: ObservableObject {
         effortChanged(flash: false)
     }
 
-    /// Drops the knob session, its pinned value and the bar: the app follows the IDE again.
+    /// Drops the knob session: the app follows the IDE again.
     private func endKnobSession() {
         effort.authority.cancel()
-        effortBar.cancel()
+        knob.cancel()
+        firstActionPending = false
         deferredModelChange = false
         lightsDirty = true
     }
@@ -1018,7 +1040,7 @@ final class AppModel: ObservableObject {
     private func sendBlind(count: Int, now t: Int64) {
         trace(.fallback("no live bar reading: ONE blind burst of \(count) presses, unverified, no retries"))
         sync.route = "blind"
-        syncEvent(.action, "blind burst x\(count)")
+        syncEvent(.action, "blind burst x\(count)" + restToAction(now: t))
         let target = effort.controller.target
         effort.controller.blindSent(now: t)
         if let target, effort.authority.controllerFinished(level: target) {
@@ -1250,7 +1272,7 @@ final class AppModel: ObservableObject {
         effort.controller.pressSent(now: t)
         let number = effort.controller.presses
         sync.route = "cycle"
-        syncEvent(.action, "press #\(number)")
+        syncEvent(.action, "press #\(number)" + restToAction(now: t))
         guard bridge.supportsCycleN else {
             trace(.press(number: number, route: "keystroke (extension without cycleN)"))
             keystrokePress()
@@ -1298,18 +1320,26 @@ final class AppModel: ObservableObject {
         guard case .known(let parameter) = effort.support, parameter.values.indices.contains(level),
               let modelID = currentModelID else {
             trace(.direct(route: "none", detail: "model or parameter unknown: stepping"))
+            syncEvent(.directFail, DirectFailReason.modelUnknown.rawValue)
             effort.controller.directFailed()
             return
         }
+        let t = now()
+        let pickerDisabled = pickerHealth.isDisabled(now: t)
+        let frontLongEnough = cursorFrontLongEnough
         let routes = EffortRoutePlan.routes(
             directEnabled: config.effortDirectSelect, bridgeSupportsSetParams: bridge.supportsSetModelParams,
             setParamsRefused: setParamsRefused, hasSelectedChat: selectedAgentID != nil, axReachable: ax.isReachable,
-            axPickerDisabled: pickerHealth.disabled, cursorFrontLongEnough: cursorFrontLongEnough)
+            axPickerDisabled: pickerDisabled, cursorFrontLongEnough: frontLongEnough)
         trace(.direct(route: "plan", detail: "routes=\(routes.map(\.rawValue)) target=\(level)(\(parameter.values[level])) enabled=\(config.effortDirectSelect)"
-                      + " window=\(mirror.windowKind.rawValue) pickerDisabled=\(pickerHealth.disabled) frontLongEnough=\(cursorFrontLongEnough)"))
+                      + " window=\(mirror.windowKind.rawValue) pickerDisabled=\(pickerDisabled) frontLongEnough=\(frontLongEnough)"))
+        if let excluded = EffortRoutePlan.pickerExclusion(directEnabled: config.effortDirectSelect, axReachable: ax.isReachable,
+                                                          axPickerDisabled: pickerDisabled, cursorFrontLongEnough: frontLongEnough) {
+            syncEvent(.directFail, "\(excluded.rawValue) (picker route left out)")
+        }
         directBusy = true
         sync.route = "direct (" + routes.map(\.rawValue).joined(separator: " > ") + ")"
-        syncEvent(.action, "direct \(describeLevel(level)) routes=\(routes.map(\.rawValue))")
+        syncEvent(.action, "direct \(describeLevel(level)) routes=\(routes.map(\.rawValue))" + restToAction(now: t))
         runDirect(routes, level: level, parameter: parameter, modelID: modelID, generation: directGeneration)
     }
 
@@ -1319,6 +1349,7 @@ final class AppModel: ObservableObject {
             sync.route = "cycle"
             directBusy = false
             trace(.direct(route: "step", detail: "no direct route worked: one press at a time"))
+            syncEvent(.directFail, "\(DirectFailReason.noRoute.rawValue): cycling one press at a time (last resort)")
             effort.controller.directFailed()
             return
         }
@@ -1334,11 +1365,13 @@ final class AppModel: ObservableObject {
                 if !handled {
                     self.setParamsRefused = true
                     self.trace(.direct(route: "setParams", detail: "refused (Agents window), \(latency) ms"))
+                    self.syncEvent(.directFail, DirectFailReason.setParamsRefused.rawValue)
                     self.runDirect(rest, level: level, parameter: parameter, modelID: modelID, generation: generation)
                 } else if ok {
                     self.directDelivered(route: "setParams", level: level, latency: latency)
                 } else {
                     self.trace(.direct(route: "setParams", detail: "failed (\(error ?? "?")), \(latency) ms"))
+                    self.syncEvent(.directFail, "\(DirectFailReason.setParamsFailed.rawValue) \(error ?? "?")")
                     self.runDirect(rest, level: level, parameter: parameter, modelID: modelID, generation: generation)
                 }
             }
@@ -1354,10 +1387,14 @@ final class AppModel: ObservableObject {
                         self.trace(.direct(route: "axPicker", detail: "answer dropped: the agent or model changed while it ran"))
                         return
                     }
-                    if outcome.confirmed {
+                    if let reason = outcome.reason {
+                        self.syncEvent(.directFail, "\(reason.rawValue) attempts=\(outcome.attempts) \(self.now() - started) ms")
+                    }
+                    // Delivered (the value row was pressed) counts as healthy even before the bar confirms it.
+                    if outcome.ok {
                         self.pickerHealth.recordSuccess()
-                    } else if self.pickerHealth.recordFailure() {
-                        self.trace(.direct(route: "axPicker", detail: "DISABLED for this session after \(PickerRouteHealth.maxConsecutiveFailures) failures in a row (last: \(outcome.failure ?? "not confirmed by the bar")); restart the app to re-enable"))
+                    } else if self.pickerHealth.recordFailure(now: self.now()) {
+                        self.trace(.direct(route: "axPicker", detail: "resting for \(PickerRouteHealth.cooldownMs) ms after \(PickerRouteHealth.maxConsecutiveFailures) failures in a row (last: \(outcome.failure ?? "?"))"))
                     }
                     if outcome.ok {
                         self.directDelivered(route: "axPicker", level: level, latency: self.now() - started)
@@ -1387,7 +1424,7 @@ final class AppModel: ObservableObject {
     /// Presses that were not sent never move the tracker.
     private func abandonEffort(_ message: String) {
         effort.controller.abandon()
-        endKnobSession()   // nothing was sent: the app's target must not stay pinned on the keyboard
+        endKnobSession()   // nothing was sent: the keyboard follows the IDE again
         effortChanged(flash: false)
         note(message)
         beep(400, 60)
@@ -1401,12 +1438,13 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// The effort shown changed: the ring eases to the new level's colour on the next frame (it always
+    /// shows the current effort, so there is no separate flash). `flash` = a change made in the IDE: noted.
     private func effortChanged(flash: Bool) {
         effortSummary = effort.summary
         lightsDirty = true
         guard flash, let rgb = effortRGB else { return }
         trace(.ring(rgb: rgb, reason: "effort \(effort.summary ?? "?")"))
-        flashRing(rgb: rgb, ms: Self.effortRingMs)
         if let summary = effort.summary { note("Esforço: \(summary)") }
     }
 
@@ -1763,6 +1801,8 @@ final class AppModel: ObservableObject {
         d.extensionWindowID = bridge.routedWindowID
         let stats = observer.stats()
         d.axAttached = stats.attached && stats.located
+        d.relocationsPerMin = stats.relocationsPerMin
+        d.mainLagMs = loopLag.maxLagMs(now: t)
         d.axNotifications = stats.notifications
         d.lastNotificationAtMs = stats.lastNotificationAt
         d.pollHz = observer.pollHz
@@ -1776,8 +1816,8 @@ final class AppModel: ObservableObject {
         d.selectedAgentID = selectedAgentID
         d.sessionActive = effort.authority.isSessionActive
         d.targetLevel = (effort.authority.target ?? effort.controller.target).map { describeLevel($0) }
-        d.barState = effortBar.phase.rawValue
-        d.authority = effort.authority.owner.rawValue + (effort.authority.pinnedLevel.map { " (fixo em \(describeLevel($0)))" } ?? "")
+        d.knobTurning = knob.isTurning
+        d.authority = effort.authority.owner.rawValue
         d.presses = effort.controller.presses
         d.ignoredEchoes = effort.authority.ignoredEchoes
         return d

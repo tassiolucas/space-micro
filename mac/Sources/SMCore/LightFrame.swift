@@ -3,6 +3,18 @@ import Foundation
 /// Everything the keyboard's LEDs show at one instant. This is the single source of truth:
 /// the app sends exactly this frame to the device and the configuration UI renders exactly this frame.
 public struct LightFrame: Equatable, Sendable {
+    /// True when `other` differs from this frame only in the ring.
+    public func differsOnlyInRing(from other: LightFrame) -> Bool {
+        agents == other.agents && commands == other.commands && ring != other.ring
+    }
+
+    /// This frame with another ring light.
+    public func withRing(_ light: LightSpec) -> LightFrame {
+        var copy = self
+        copy.ring = light
+        return copy
+    }
+
     /// AG00...AG05.
     public var agents: [LightSpec]
     /// ACT06...ACT12 (key indices 6...12).
@@ -53,18 +65,14 @@ public struct LightState {
     public var modeRGB: UInt32?
     /// Slot waiting for the long press to complete (blinks white).
     public var bindingSlot: Int?
-    /// Ring colour of a mode/effort flash still in progress, nil when none.
+    /// Ring colour of a mode flash still in progress, nil when none.
     public var ringFlashRGB: UInt32?
-    /// The effort bar of a knob session (six lights, see `EffortBarSession`); replaces the agent lights.
-    public var effortBar: [LightSpec]?
 
     public init(profile: Profile, slots: SlotManager, statusColors: AgentStatusColors = .default,
-                effortRGB: UInt32? = nil, modeRGB: UInt32? = nil, bindingSlot: Int? = nil, ringFlashRGB: UInt32? = nil,
-                effortBar: [LightSpec]? = nil) {
+                effortRGB: UInt32? = nil, modeRGB: UInt32? = nil, bindingSlot: Int? = nil, ringFlashRGB: UInt32? = nil) {
         self.profile = profile; self.slots = slots; self.statusColors = statusColors
         self.effortRGB = effortRGB; self.modeRGB = modeRGB
         self.bindingSlot = bindingSlot; self.ringFlashRGB = ringFlashRGB
-        self.effortBar = effortBar
     }
 }
 
@@ -72,14 +80,14 @@ public enum LightFrameBuilder {
     /// Blink used while a bind is armed.
     public static let bindArmed = LightSpec(rgb: 0xFFFFFF, brightness: 1.0, effect: 4, speed: 0.9)
 
-    /// Pure: same state, same frame.
+    /// Pure: same state, same frame. The agent keys always show their agents' status; the ring shows the
+    /// effort colour (the target frame: the app eases the ring toward it, see `RingTransition`).
     public static func frame(_ s: LightState) -> LightFrame {
         var agents = KeyLights.agentLights(profile: s.profile, slots: s.slots, colors: s.statusColors)
         if let slot = s.bindingSlot, agents.indices.contains(slot) { agents[slot] = bindArmed }
-        if let bar = s.effortBar, bar.count == agents.count { agents = bar }
         let commands = KeyLights.lights(profile: s.profile, effortRGB: s.effortRGB, modeRGB: s.modeRGB)
         let ring = s.ringFlashRGB.map { LightSpec(rgb: $0, brightness: 1.0) }
-            ?? KeyLights.ring(profile: s.profile, modeRGB: s.modeRGB)
+            ?? KeyLights.ring(profile: s.profile, effortRGB: s.effortRGB)
         return LightFrame(agents: agents, commands: commands, ring: ring)
     }
 }
@@ -88,6 +96,12 @@ extension DeviceCodec {
     /// The `sm.lights` message for a frame (what the device receives).
     public static func lights(frame: LightFrame) -> String {
         lights(agents: frame.agents, ambient: frame.ring, commands: .off, keys: frame.commands.map { Optional($0) })
+    }
+
+    /// An `sm.lights` message that only changes the ring (`ambient`); the keys keep their lights. Used for
+    /// the frames of a ring transition so they stay small.
+    public static func ringLights(_ ring: LightSpec) -> String {
+        request("sm.lights", id: nil, params: ["ambient": ring.json])
     }
 }
 

@@ -41,7 +41,7 @@ final class EffortAuthorityTests: XCTestCase {
         XCTAssertEqual(a.displayLevel(ideLevel: 1), 1)
     }
 
-    func testTimeoutKeepsTheAppsValueUntilTheIDEReallyChanges() {
+    func testTimeoutFollowsTheIDEAtOnce() {
         var a = EffortAuthority()
         a.knobTick(target: 4, now: 0)
         a.commit(now: 80)
@@ -49,25 +49,21 @@ final class EffortAuthorityTests: XCTestCase {
         XCTAssertNil(a.tick(now: 80 + EffortAuthority.confirmTimeoutMs - 1))
         XCTAssertEqual(a.tick(now: 80 + EffortAuthority.confirmTimeoutMs), .timedOut(level: 4))
         XCTAssertEqual(a.owner, .ide)
-        XCTAssertEqual(a.pinnedLevel, 4)
-        XCTAssertEqual(a.displayLevel(ideLevel: 2), 4)
-        // The IDE keeps saying what it said at the timeout: still an echo.
-        XCTAssertEqual(a.reading(2, now: 5000), .ignoredEcho)
-        XCTAssertEqual(a.displayLevel(ideLevel: 2), 4)
-        // A different value is a real change made elsewhere: followed.
+        // No hold: the keyboard shows what the IDE has, even the value it reported before the timeout.
+        XCTAssertEqual(a.displayLevel(ideLevel: 2), 2)
+        XCTAssertEqual(a.reading(2, now: 5000), .follow)
         XCTAssertEqual(a.reading(0, now: 6000), .follow)
-        XCTAssertNil(a.pinnedLevel)
         XCTAssertEqual(a.displayLevel(ideLevel: 0), 0)
     }
 
-    func testThePinEndsWhenTheIDECatchesUp() {
+    func testGiveUpFollowsTheIDE() {
         var a = EffortAuthority()
         a.knobTick(target: 3, now: 0)
         a.commit(now: 80)
         _ = a.reading(1, now: 90)
-        _ = a.giveUp()
-        XCTAssertEqual(a.reading(3, now: 100), .follow)
-        XCTAssertNil(a.pinnedLevel)
+        XCTAssertEqual(a.giveUp(), .gaveUp(level: 3))
+        XCTAssertEqual(a.reading(1, now: 100), .follow)
+        XCTAssertEqual(a.displayLevel(ideLevel: 1), 1)
     }
 
     func testNoTimeoutBeforeTheCommit() {
@@ -77,12 +73,12 @@ final class EffortAuthorityTests: XCTestCase {
         XCTAssertEqual(a.owner, .app)
     }
 
-    func testGiveUpPinsAtOnce() {
+    func testGiveUpWithoutASessionDoesNothing() {
         var a = EffortAuthority()
         XCTAssertNil(a.giveUp())
         a.knobTick(target: 2, now: 0)
         XCTAssertEqual(a.giveUp(), .gaveUp(level: 2))
-        XCTAssertEqual(a.displayLevel(ideLevel: 0), 2)
+        XCTAssertEqual(a.displayLevel(ideLevel: 0), 0)
     }
 
     func testControllerFinishedConfirmsOnlyTheTarget() {
@@ -93,12 +89,11 @@ final class EffortAuthorityTests: XCTestCase {
         XCTAssertEqual(a.owner, .ide)
     }
 
-    func testANewTickClearsThePinAndRestartsTheSession() {
+    func testANewTickAfterAGiveUpRestartsTheSession() {
         var a = EffortAuthority()
         a.knobTick(target: 2, now: 0)
         _ = a.giveUp()
         a.knobTick(target: 3, now: 100)
-        XCTAssertNil(a.pinnedLevel)
         XCTAssertNil(a.committedAt)
         XCTAssertEqual(a.displayLevel(ideLevel: 0), 3)
     }
@@ -138,7 +133,7 @@ final class EffortTrackerAuthorityTests: XCTestCase {
         XCTAssertEqual(t.currentValue, "xhigh")
     }
 
-    func testAfterATimeoutTheKnobContinuesFromTheShownLevel() {
+    func testAfterATimeoutTheKnobContinuesFromWhatTheIDEShows() {
         var t = tracker(at: 1)
         _ = t.controller.detent(1, now: 0)
         _ = t.controller.detent(1, now: 0)
@@ -146,8 +141,8 @@ final class EffortTrackerAuthorityTests: XCTestCase {
         t.authority.commit(now: 100)
         _ = t.authority.tick(now: 100 + EffortAuthority.confirmTimeoutMs)
         t.controller.abandon()
-        XCTAssertEqual(t.levelIndex, 3)
-        XCTAssertEqual(t.controller.detent(1, now: 9000, from: t.levelIndex), .moved(4))
+        XCTAssertEqual(t.levelIndex, 1, "the IDE still shows 1: the keyboard follows it")
+        XCTAssertEqual(t.controller.detent(1, now: 9000, from: t.levelIndex), .moved(2))
     }
 
     func testForgetLevelCancelsTheSession() {

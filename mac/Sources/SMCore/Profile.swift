@@ -152,7 +152,8 @@ public struct Profile: Codable, Equatable, Sendable {
     public var name: String
     public var keys: [KeyAssignment]
     public var knobPress: KeyAssignment
-    /// Fixed colour of the base LED ring (format v2). nil = the ring follows the mode colour.
+    /// Fixed colour of the base LED ring (format v2), set only when the user picks one in the configuration
+    /// window. nil (the default and every migrated profile) = the ring shows the current effort colour.
     public var ringRGB: UInt32?
     public var joystick: JoystickBinds
     /// The IDE this profile drives (what the keys act on).

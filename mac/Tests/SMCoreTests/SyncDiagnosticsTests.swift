@@ -32,7 +32,10 @@ final class SyncDiagnosticsTests: XCTestCase {
         d.sessionActive = true
         d.ticks = 3
         d.targetLevel = "3(xhigh)"
-        d.barState = "selecting"
+        d.knobTurning = true
+        d.restToActionMs = 12
+        d.relocationsPerMin = 2
+        d.mainLagMs = 7
         d.authority = "APP"
         d.route = "direct"
         d.presses = 0
@@ -42,7 +45,6 @@ final class SyncDiagnosticsTests: XCTestCase {
         d.dbEffortAtMs = 100
         d.ignoredEchoes = 2
         d.ringRGB = 0xEF4444
-        d.agentBar = "3B82F6 *22C55E ------ ------ ------ ------"
         d.frameSentAtMs = 990
         d.log.append(SyncEvent(atMs: 950, kind: .echoIgnored, detail: "2(high)"))
         d.log.append(SyncEvent(atMs: 980, kind: .tick, detail: "+1 -> 3"))
@@ -54,10 +56,10 @@ final class SyncDiagnosticsTests: XCTestCase {
         for needle in ["Grok Build", "ai.x.grokbuild", "pid=42", "banco encontrado: sim", "Grok Build/User/globalStorage",
                        "extensão ponte: sim", "janela=7", "observador AX: sim", "notificações=12", "última=100 ms",
                        "poll=30.0 Hz", "'Claude Sonnet 5.5 High'", "model=claude-sonnet-5.5", "effort=high", "mode=agent",
-                       "agente: c1", "ativa: sim", "ticks=3", "alvo=3(xhigh)", "barra=selecting", "autoridade: APP",
+                       "agente: c1", "ativa: sim", "ticks=3", "alvo=3(xhigh)", "girando=sim", "knob parado → 1ª ação: 12 ms",
+                       "buscas da barra: 2/min", "atraso do laço principal=7 ms", "autoridade: APP",
                        "rota=direct", "toques=0", "seletor aberto=não", "esforço lido da IDE: 2(high)  (50 ms)",
-                       "esforço no banco: 1(medium)  (900 ms)", "ecos ignorados: 2", "anel: #EF4444", "enviado há=10 ms",
-                       "teclas K1-K6: 3B82F6 *22C55E"] {
+                       "esforço no banco: 1(medium)  (900 ms)", "ecos ignorados: 2", "anel: #EF4444", "enviado há=10 ms"] {
             XCTAssertTrue(text.contains(needle), "missing \(needle) in\n\(text)")
         }
     }
@@ -70,6 +72,7 @@ final class SyncDiagnosticsTests: XCTestCase {
         XCTAssertTrue(events.first!.contains("-    20 ms"))
         XCTAssertTrue(events.first!.contains("TICK"))
         XCTAssertTrue(events.last!.contains("ECHO-IGNORED"))
+        XCTAssertEqual(SyncEventKind.directFail.rawValue, "DIRECT-FAIL")
     }
 
     func testEmptyValuesShowADash() {
@@ -77,6 +80,7 @@ final class SyncDiagnosticsTests: XCTestCase {
         XCTAssertTrue(text.contains("nome: -"))
         XCTAssertTrue(text.contains("anel: apagado"))
         XCTAssertTrue(text.contains("autoridade: IDE"))
+        XCTAssertFalse(text.contains("K1-K6"), "the effort bar is gone")
     }
 
     func testTheCopiedLogHasThePanelAndTheTrace() {

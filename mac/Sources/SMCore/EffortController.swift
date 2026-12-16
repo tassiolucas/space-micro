@@ -15,7 +15,8 @@ public enum ObservationSource: String, Equatable, Sendable {
 /// *observed* level:
 ///
 /// - once the knob rested for `coalesceMs`: observed == target ends the run; otherwise it asks for
-///   one direct selection (once per run) and then for ONE press at a time;
+///   a direct selection (once per target, at most `maxDirectAttempts` per run: a knob turned again while a
+///   direct selection runs gets its own instead of falling to presses) and then for ONE press at a time;
 /// - after a press (or a direct selection) it waits until the observed value CHANGES, up to a
 ///   timeout, then decides again from what it sees: a lost press is retried, a double-effect press
 ///   is corrected, nothing stays offset;
@@ -35,7 +36,9 @@ public struct EffortController: Equatable, Sendable {
     public static let axChangeTimeoutMs: Int64 = 400
     /// Consecutive presses without an observed change before the run stops (blind stop).
     public static let blindStopPresses = 2
-    public static let axDirectTimeoutMs: Int64 = 500
+    /// The bar's effort is published after two agreeing reads, ~150 ms after the picker closed.
+    public static let axDirectTimeoutMs: Int64 = 700
+    public static let maxDirectAttempts = 2
     public static let dbDirectTimeoutMs: Int64 = 2500
     public static let dbQuietMs: Int64 = 1500
     public static let unknownTimeoutMs: Int64 = 2500
@@ -94,9 +97,11 @@ public struct EffortController: Equatable, Sendable {
     public private(set) var target: Int?
     /// Presses sent in the current run (never counted as applied).
     public private(set) var presses = 0
-    /// The caller may ask the controller for a direct selection (once per run).
+    /// The caller may ask the controller for a direct selection.
     public var directAllowed = false
-    private var directTried = false
+    /// The target a direct selection was last tried for in this run, and how many were tried.
+    private var directTarget: Int?
+    private var directAttempts = 0
     private var awaiting: Awaiting?
     private var pendingSteps = 0
     private var noChangeStreak = 0
@@ -153,7 +158,8 @@ public struct EffortController: Equatable, Sendable {
     private mutating func startRun() {
         presses = 0
         noChangeStreak = 0
-        directTried = false
+        directTarget = nil
+        directAttempts = 0
     }
 
     /// The bar has not been readable for a while: what is observed now comes from the database.
@@ -205,7 +211,7 @@ public struct EffortController: Equatable, Sendable {
             endRun(now: now)
             return .blindStop(level: current)
         }
-        if directAllowed, !directTried { return .direct(t) }
+        if directAllowed, directTarget != t, directAttempts < Self.maxDirectAttempts { return .direct(t) }
         if presses >= maxPresses {
             endRun(now: now)
             return .gaveUp(level: current)
@@ -245,7 +251,8 @@ public struct EffortController: Equatable, Sendable {
         target = nil
         presses = 0
         noChangeStreak = 0
-        directTried = false
+        directTarget = nil
+        directAttempts = 0
         awaiting = nil
         quietUntil = now + Self.dbQuietMs
     }
@@ -269,21 +276,26 @@ public struct EffortController: Equatable, Sendable {
 
     /// A direct selection was delivered: wait until the observed level changes.
     public mutating func directSent(now: Int64) {
-        directTried = true
+        markDirectTried()
         guard let current = observed else { return }
         awaiting = Awaiting(kind: .direct, baseline: current, at: now)
     }
 
     /// A direct route delivered and the observed level already equals the target: nothing to wait for.
     public mutating func directConfirmed() {
-        directTried = true
+        markDirectTried()
         awaiting = nil
     }
 
     /// Every direct route failed: continue with presses.
     public mutating func directFailed() {
-        directTried = true
+        markDirectTried()
         awaiting = nil
+    }
+
+    private mutating func markDirectTried() {
+        directTarget = target
+        directAttempts += 1
     }
 
     /// The presses could not be sent: the run is dropped and the observed level stays.
@@ -293,7 +305,8 @@ public struct EffortController: Equatable, Sendable {
         pendingSteps = 0
         presses = 0
         noChangeStreak = 0
-        directTried = false
+        directTarget = nil
+        directAttempts = 0
     }
 
     /// Time-based housekeeping: gives up waiting for a first reading that never comes.
