@@ -124,7 +124,7 @@ final class MenuBarModelTests: XCTestCase {
         XCTAssertEqual(titles, [
             "Instalar hooks", "Instalar extensão", "Editar config.json", "Recarregar config.json",
             "Qual conversa está em foco? (copia o resultado)", EffortDiagnosticsStrings.sourceBar,
-            "Copiar log de sincronia", "Exportar árvore de Acessibilidade do Cursor",
+            "Copiar log de sincronia", "Mostrar painel de sincronia", "Exportar árvore de Acessibilidade do Cursor",
             "Listar comandos do Cursor (via extensão)", "Bipar teclado", "Abrir no login",
         ])
     }
@@ -135,7 +135,7 @@ final class MenuBarModelTests: XCTestCase {
 
     func testDiagnosticKinds() {
         XCTAssertEqual(MenuDiagnostic.allCases.filter(\.isInformational), [.liveSource])
-        XCTAssertEqual(MenuDiagnostic.allCases.filter(\.isToggle), [.launchAtLogin])
+        XCTAssertEqual(MenuDiagnostic.allCases.filter(\.isToggle), [.syncPanel, .launchAtLogin])
         XCTAssertEqual(MenuDiagnostic.allCases.filter(\.separatorBefore), [.diagnoseFocus, .launchAtLogin])
         XCTAssertTrue(MenuDiagnostic.allCases.allSatisfy { !$0.symbol.isEmpty })
     }

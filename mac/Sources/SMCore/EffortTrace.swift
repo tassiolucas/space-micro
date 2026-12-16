@@ -17,7 +17,7 @@ public struct EffortTraceState: Equatable, Sendable {
     }
 
     /// "1(medium)", "unset", "?" (unknown) or "#7" (outside the list).
-    func describe(_ index: Int?) -> String {
+    public func describe(_ index: Int?) -> String {
         guard let index else { return "?" }
         if index == EffortController.unset { return "unset" }
         guard levelNames.indices.contains(index) else { return "#\(index)" }

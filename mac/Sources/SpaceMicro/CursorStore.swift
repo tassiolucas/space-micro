@@ -25,14 +25,38 @@ final class CursorStore {
     /// Cap on `composerData:<id>` lookups (big rows) per snapshot.
     static let maxTitleFallbacks = 8
 
-    let path: String
+    private let pathLock = NSLock()
+    private var currentPath: String
 
-    static var defaultPath: String {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Cursor/User/globalStorage/state.vscdb").path
+    /// The database being read. It follows the resolved IDE (`IDELocator`): a renamed Cursor build keeps
+    /// its state under its own Application Support folder.
+    var path: String {
+        pathLock.lock()
+        defer { pathLock.unlock() }
+        return currentPath
     }
 
-    init(path: String = CursorStore.defaultPath) { self.path = path }
+    static var applicationSupport: String {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support").path
+    }
+
+    static var defaultPath: String {
+        IDEStatePath.candidates(product: nil, appName: nil, applicationSupport: applicationSupport).last ?? ""
+    }
+
+    init(path: String = CursorStore.defaultPath) { currentPath = path }
+
+    /// Points the store at another database; the cached fast connection is dropped.
+    func setPath(_ newPath: String) {
+        pathLock.lock()
+        let changed = newPath != currentPath
+        currentPath = newPath
+        pathLock.unlock()
+        guard changed else { return }
+        fastLock.lock()
+        closeFastConnection()
+        fastLock.unlock()
+    }
 
     private enum StoreError: Error { case message(String) }
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)  // SQLITE_TRANSIENT
@@ -167,6 +191,7 @@ final class CursorStore {
     // MARK: - Connection
 
     private func openReadOnly() throws -> OpaquePointer {
+        let path = self.path
         guard FileManager.default.fileExists(atPath: path) else { throw StoreError.message("state.vscdb não encontrado") }
         var comps = URLComponents()
         comps.scheme = "file"

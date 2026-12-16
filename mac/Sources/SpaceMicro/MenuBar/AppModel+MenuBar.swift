@@ -9,11 +9,12 @@ extension AppModel {
         let level = effortLevel
         return StatusStripModel(
             deviceName: device?.product, transport: device?.transport,
-            cursorLinked: extensionConnected, modelLabel: modelLabel,
+            cursorLinked: ideLinked, modelLabel: modelLabel,
             modeLabel: currentMode?.label, modeRGB: modeRGB,
             effortIndex: level.index, effortCount: level.count,
             effortLevelColors: effortLevelColors, battery: battery,
-            ideName: activeIDEName)
+            ideName: activeIDEName, targetIDEName: targetIDEName,
+            extensionConnected: extensionConnected)
     }
 
     var menuBarModel: MenuBarModel {
@@ -37,7 +38,7 @@ extension AppModel {
         case .exportAXTree: exportAXTree()
         case .discoverCommands: discoverCommands()
         case .beep: beep(2200, 120)
-        case .liveSource, .launchAtLogin: break
+        case .liveSource, .syncPanel, .launchAtLogin: break
         }
     }
 }

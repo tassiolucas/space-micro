@@ -191,6 +191,8 @@ public struct EffortTracker: Sendable {
 
     public private(set) var support: Support = .unknown
     public var controller: EffortController
+    /// Who decides the level shown during and right after a knob session (see `EffortAuthority`).
+    public var authority = EffortAuthority()
 
     public init() {
         controller = EffortController(levels: Self.fallbackLevels)
@@ -205,9 +207,10 @@ public struct EffortTracker: Sendable {
         }
     }
 
-    /// 0-based level shown (the knob's target while turning), or nil when unknown or unsupported.
+    /// 0-based level shown (the knob's target while the app owns the level), or nil when unknown or unsupported.
     public var levelIndex: Int? {
-        guard support != .unsupported, let i = controller.shownIndex, let n = levelCount, i < n else { return nil }
+        guard support != .unsupported, let n = levelCount,
+              let i = authority.displayLevel(ideLevel: controller.shownIndex), i >= 0, i < n else { return nil }
         return i
     }
 
@@ -244,6 +247,7 @@ public struct EffortTracker: Sendable {
 
     /// Forgets the level (the conversation or model changed and the new one is not read yet).
     public mutating func forgetLevel() {
+        authority.cancel()
         controller.reset(levels: levelCount ?? 0)
         if support == .unknown { controller.assumeUnset() }
     }

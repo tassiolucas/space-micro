@@ -55,12 +55,16 @@ public struct LightState {
     public var bindingSlot: Int?
     /// Ring colour of a mode/effort flash still in progress, nil when none.
     public var ringFlashRGB: UInt32?
+    /// The effort bar of a knob session (six lights, see `EffortBarSession`); replaces the agent lights.
+    public var effortBar: [LightSpec]?
 
     public init(profile: Profile, slots: SlotManager, statusColors: AgentStatusColors = .default,
-                effortRGB: UInt32? = nil, modeRGB: UInt32? = nil, bindingSlot: Int? = nil, ringFlashRGB: UInt32? = nil) {
+                effortRGB: UInt32? = nil, modeRGB: UInt32? = nil, bindingSlot: Int? = nil, ringFlashRGB: UInt32? = nil,
+                effortBar: [LightSpec]? = nil) {
         self.profile = profile; self.slots = slots; self.statusColors = statusColors
         self.effortRGB = effortRGB; self.modeRGB = modeRGB
         self.bindingSlot = bindingSlot; self.ringFlashRGB = ringFlashRGB
+        self.effortBar = effortBar
     }
 }
 
@@ -72,6 +76,7 @@ public enum LightFrameBuilder {
     public static func frame(_ s: LightState) -> LightFrame {
         var agents = KeyLights.agentLights(profile: s.profile, slots: s.slots, colors: s.statusColors)
         if let slot = s.bindingSlot, agents.indices.contains(slot) { agents[slot] = bindArmed }
+        if let bar = s.effortBar, bar.count == agents.count { agents = bar }
         let commands = KeyLights.lights(profile: s.profile, effortRGB: s.effortRGB, modeRGB: s.modeRGB)
         let ring = s.ringFlashRGB.map { LightSpec(rgb: $0, brightness: 1.0) }
             ?? KeyLights.ring(profile: s.profile, modeRGB: s.modeRGB)

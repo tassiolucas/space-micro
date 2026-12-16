@@ -42,6 +42,9 @@ final class BridgeServer {
         return BridgeRouting.pick(infos, front: frontKind).map { list[$0] }
     }
 
+    /// Native window id the routed extension client announced (sync panel), nil when none.
+    var routedWindowID: String? { routedClient?.nativeWindowID }
+
     /// An extension client exists for the window being driven (false in an Agents window without one).
     var extensionReachable: Bool { routedClient != nil }
 
