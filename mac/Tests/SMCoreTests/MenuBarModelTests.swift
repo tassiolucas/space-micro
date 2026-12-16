@@ -162,4 +162,11 @@ final class LightFrameControlTests: XCTestCase {
         for control in DeviceLayout.cells { _ = LightFrame.off.light(for: control) }
         XCTAssertEqual(DeviceLayout.cells.count, 16)
     }
+
+    func testAccessibilityStringsOfThePanel() {
+        XCTAssertEqual(MenuBarStrings.disclosure(expanded: true), "aberto")
+        XCTAssertEqual(MenuBarStrings.disclosure(expanded: false), "fechado")
+        XCTAssertEqual(MenuBarStrings.effortPills(lit: 3, of: 5), "3 de 5")
+        XCTAssertFalse(MenuBarStrings.activeOnKeyboard.isEmpty)
+    }
 }

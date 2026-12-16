@@ -57,7 +57,7 @@ struct MenuBarPanel: View {
                              trailingSymbol: showsDiagnostics ? "chevron.down" : "chevron.right") {
                 withAnimation(.easeOut(duration: 0.15)) { showsDiagnostics.toggle() }
             }
-            .accessibilityValue(showsDiagnostics ? "aberto" : "fechado")
+            .accessibilityValue(MenuBarStrings.disclosure(expanded: showsDiagnostics))
             if showsDiagnostics { diagnostics(menu) }
             Rectangle().fill(PlasterTheme.lineSoft).frame(height: 1).padding(.vertical, 4)
             PlasterActionRow(symbol: "power", title: MenuBarStrings.quit, trailing: "⌘Q") { NSApp.terminate(nil) }
@@ -184,7 +184,7 @@ private struct MenuStatusCard: View {
                             .foregroundStyle(n < menu.litEffortPills ? PlasterTheme.color(menu.effortPillRGB(n)) : PlasterTheme.line)
                     }
                 }
-                .accessibilityLabel("\(menu.litEffortPills) de \(menu.effortPillCount)")
+                .accessibilityLabel(MenuBarStrings.effortPills(lit: menu.litEffortPills, of: menu.effortPillCount))
             }
             Text(menu.effortText)
         }

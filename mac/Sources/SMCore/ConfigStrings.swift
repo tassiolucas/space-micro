@@ -135,4 +135,11 @@ public enum MenuBarStrings {
     public static let beep = "Bipar teclado"
     public static let launchAtLogin = "Abrir no login"
     public static let loginError = "Login"
+    public static let activeOnKeyboard = "Ativo no teclado"
+
+    /// VoiceOver value of the "Diagnóstico" disclosure row.
+    public static func disclosure(expanded: Bool) -> String { expanded ? "aberto" : "fechado" }
+
+    /// VoiceOver label of the effort pills ("3 de 5").
+    public static func effortPills(lit: Int, of count: Int) -> String { "\(lit) de \(count)" }
 }
