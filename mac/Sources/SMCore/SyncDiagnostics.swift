@@ -11,6 +11,7 @@ public enum SyncEventKind: String, Equatable, Sendable {
     case confirm = "CONFIRM"
     case timeout = "TIMEOUT"
     case relocate = "RELOCATE"
+    case directFail = "DIRECT-FAIL"
     case agent = "AGENT"
     case ide = "IDE"
 }
@@ -57,6 +58,10 @@ public struct SyncDiagnostics: Equatable, Sendable {
     public var axNotifications = 0
     public var lastNotificationAtMs: Int64?
     public var pollHz: Double = 0
+    /// Composer bar searches (full Accessibility walks) in the last minute.
+    public var relocationsPerMin = 0
+    /// Worst lateness of the app's main loop in the last seconds (a stalled main thread delays the knob).
+    public var mainLagMs: Int64 = 0
     public var barText: String?
     public var barModel: String?
     public var barEffort: String?
@@ -66,7 +71,10 @@ public struct SyncDiagnostics: Equatable, Sendable {
     public var sessionActive = false
     public var ticks = 0
     public var targetLevel: String?
-    public var barState = EffortBarSession.Phase.idle.rawValue
+    /// The knob is turning (detents arriving, not rested yet).
+    public var knobTurning = false
+    /// From the knob resting to the first action sent (direct selection or press), last session.
+    public var restToActionMs: Int64?
     public var authority = EffortAuthority.Owner.ide.rawValue
     public var route = "-"
     public var presses = 0
@@ -79,7 +87,6 @@ public struct SyncDiagnostics: Equatable, Sendable {
     public var ignoredEchoes = 0
     // Last frame sent to the keyboard
     public var ringRGB: UInt32?
-    public var agentBar: String = "-"
     public var frameSentAtMs: Int64?
     // Events
     public var log = SyncEventLog()
@@ -112,19 +119,20 @@ public struct SyncDiagnostics: Equatable, Sendable {
         out.append("  \(S.extensionLink): \(Self.yesNo(extensionConnected))  \(S.window)=\(Self.value(extensionWindowID))")
         out.append(S.sectionLive)
         out.append("  \(S.axObserver): \(Self.yesNo(axAttached))  \(S.notifications)=\(axNotifications)  \(S.lastNotification)=\(Self.age(lastNotificationAtMs, now: now))  poll=\(String(format: "%.1f", pollHz)) Hz")
+        out.append("  \(S.relocations): \(relocationsPerMin)/min  \(S.mainLag)=\(mainLagMs) ms")
         out.append("  \(S.bar): '\(Self.value(barText))'")
         out.append("  \(S.parsed): model=\(Self.value(barModel))  effort=\(Self.value(barEffort))  mode=\(Self.value(barMode))")
         out.append("  \(S.agent): \(Self.value(selectedAgentID))")
         out.append(S.sectionKnob)
-        out.append("  \(S.session): \(Self.yesNo(sessionActive))  ticks=\(ticks)  \(S.target)=\(Self.value(targetLevel))  \(S.barState)=\(barState)")
+        out.append("  \(S.session): \(Self.yesNo(sessionActive))  ticks=\(ticks)  \(S.target)=\(Self.value(targetLevel))  \(S.knobTurning)=\(Self.yesNo(knobTurning))")
         out.append("  \(S.authority): \(authority)  \(S.route)=\(route)  \(S.presses)=\(presses)  \(S.pickerOpen)=\(Self.yesNo(pickerOpen))")
+        out.append("  \(S.restToAction): \(restToActionMs.map { "\($0) ms" } ?? "-")")
         out.append(S.sectionReadings)
         out.append("  \(S.ideRead): \(Self.value(ideEffort))  (\(Self.age(ideEffortAtMs, now: now)))")
         out.append("  \(S.dbRead): \(Self.value(dbEffort))  (\(Self.age(dbEffortAtMs, now: now)))")
         out.append("  \(S.echoes): \(ignoredEchoes)")
         out.append(S.sectionFrame)
         out.append("  \(S.ring): \(ringRGB.map { "#" + EffortTrace.hex6($0) } ?? S.off)  \(S.sent)=\(Self.age(frameSentAtMs, now: now))")
-        out.append("  \(S.agentKeys): \(agentBar)")
         out.append(S.sectionEvents)
         for event in log.events.reversed() {
             out.append("  " + Self.leftPad("\(event.atMs)", 10) + " ms  -" + Self.leftPad("\(max(0, now - event.atMs))", 6)
@@ -164,7 +172,10 @@ public enum SyncDiagnosticsStrings {
     public static let sectionKnob = "SESSÃO DO KNOB"
     public static let session = "ativa"
     public static let target = "alvo"
-    public static let barState = "barra"
+    public static let knobTurning = "girando"
+    public static let restToAction = "knob parado → 1ª ação"
+    public static let relocations = "buscas da barra"
+    public static let mainLag = "atraso do laço principal"
     public static let authority = "autoridade"
     public static let route = "rota"
     public static let presses = "toques"
@@ -176,7 +187,6 @@ public enum SyncDiagnosticsStrings {
     public static let sectionFrame = "TECLADO (último quadro enviado)"
     public static let ring = "anel"
     public static let sent = "enviado há"
-    public static let agentKeys = "teclas K1-K6"
     public static let sectionEvents = "EVENTOS (mais recente primeiro)"
     public static let sectionTrace = "LOG DO ESFORÇO"
 }

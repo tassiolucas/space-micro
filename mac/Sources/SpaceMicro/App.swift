@@ -1,25 +1,25 @@
+import AppKit
 import SwiftUI
 import SMCore
 
+/// Menu-bar app: the status item and its panel are AppKit (`StatusItemController`), the configuration
+/// window is opened by `ConfigWindowController`. SwiftUI's `MenuBarExtra(.window)` was dropped: it opened
+/// the panel on the wrong display, at the bottom, with a blank area above the content.
 @main
 struct SpaceMicroApp: App {
-    @StateObject private var model: AppModel = {
-        let m = AppModel()
-        m.start()
-        return m
-    }()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        MenuBarExtra {
-            MenuBarPanel().environmentObject(model)
-        } label: {
-            Image(systemName: model.device == nil ? "keyboard" : "keyboard.fill")
-        }
-        .menuBarExtraStyle(.window)
+        Settings { EmptyView() }
+    }
+}
 
-        Window(ConfigStrings.windowTitle, id: "config") {
-            ConfigWindow(app: model)
-        }
-        .defaultSize(width: 1100, height: 720)
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let model = AppModel()
+    private var statusItem: StatusItemController?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        model.start()
+        statusItem = StatusItemController(model: model)
     }
 }

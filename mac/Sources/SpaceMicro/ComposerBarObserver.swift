@@ -9,11 +9,16 @@ import SMCore
 /// - The button is found structurally (its CSS class `...model-picker__trigger`), never by the model name
 ///   the app believes is current; a text-based fallback is used only when the class is missing.
 /// - Located elements are cached; the hot path only reads those (one batched AX call for the button,
-///   a few for the chip). A full tree walk happens only on a miss: the cached element died, the window
-///   or the selected agent changed, or the 1 s watchdog finds nothing located.
-/// - An AXObserver on the Cursor application element triggers an immediate read (coalesced to one per
-///   ~8 ms) on every relevant notification; a safety poll reads only the cached elements (about 30 Hz
-///   while Cursor is in front or the keyboard was just used, about 4 Hz otherwise).
+///   a few for the chip). A tree walk happens only on a real invalidation (`RelocationPolicy`): the cached
+///   button died, nothing is located (watchdog with backoff), the selected agent changed (its window
+///   only), or the focused window CHANGED to a window not known to be without a bar (that window only).
+///   It used to re-walk every second whenever the bar lived in another window than the focused one.
+/// - An AXObserver on the Cursor application element triggers an immediate read (coalesced) on every
+///   relevant notification; a safety poll reads only the cached elements (about 30 Hz while Cursor is in
+///   front or the keyboard was just used, about 4 Hz otherwise). The observer's run loop source lives on
+///   its own thread, never on the main thread. `AXMenuOpened` elements are kept briefly for the picker route.
+/// - Effort changes are published only when two consecutive reads agree and never while the picker is
+///   open (`EffortReadGate`).
 ///
 /// All Accessibility work runs on one serial queue; results are delivered on the main queue.
 /// Unverified on a Mac: role/class/label shapes come from reading Cursor's bundle, so every decision is traced.
@@ -42,7 +47,11 @@ final class ComposerBarObserver {
     static let watchdogMs: Int64 = 1000
     static let messagingTimeout: Float = 0.15
     static let maxLocateNodes = 5000
-    static let maxLocateMs = 700.0
+    static let maxLocateMs = 400.0
+    /// A changed effort is re-read this soon to confirm it (`EffortReadGate`).
+    static let confirmReadMs = 30
+    /// How long an opened menu is remembered for the picker route.
+    static let openedMenuTTLms: Int64 = 3000
     static let heartbeatMs: Int64 = 250
     static let notifications = [
         "AXTitleChanged", "AXValueChanged", "AXExpandedChanged", "AXMenuOpened", "AXMenuClosed",
@@ -62,6 +71,9 @@ final class ComposerBarObserver {
     private var sharedFrontmost = false
     private var sharedActivityAt: Int64 = -1_000_000
     private var sharedStats = Stats()
+    private var sharedRelocations = RateCounter()
+    /// Menus Cursor announced with AXMenuOpened (newest last), for the picker route.
+    private var sharedOpenedMenus: [(element: AXUIElement, at: Int64)] = []
 
     /// What the sync panel shows about the observer (copied under `lock`).
     struct Stats: Equatable {
@@ -70,6 +82,13 @@ final class ComposerBarObserver {
         var notifications = 0
         var lastNotificationAt: Int64?
         var located = false
+        var relocationsPerMin = 0
+    }
+
+    /// A window handle compared with CFEqual (the policy is generic over Equatable).
+    struct WindowRef: Equatable {
+        let element: AXUIElement
+        static func == (a: WindowRef, b: WindowRef) -> Bool { CFEqual(a.element, b.element) }
     }
 
     // Queue-confined state.
@@ -93,9 +112,15 @@ final class ComposerBarObserver {
     private var lastWatchdogAt: Int64 = 0
     private var lastLocateAt: Int64 = -1_000_000
     private var pendingRelocate: String?
+    /// A newly focused window to search (only that one); the cached bar stays if it is not there.
+    private var pendingScopedSearch: AXUIElement?
     private var started = false
     private var locateBackoff = RelocateBackoff()
     private var modeDebouncer = ModeDebouncer()
+    private var effortGate = EffortReadGate()
+    private var relocation = RelocationPolicy<WindowRef>()
+    /// The run loop (own thread) the AXObserver's source is attached to.
+    private let observerRunLoop = ObserverRunLoop()
     private var lastEnsureAttemptAt: Int64 = -1_000_000
     static let notRunningRetryMs: Int64 = 500
     static let locateCapMs: Int64 = 8000
@@ -123,8 +148,11 @@ final class ComposerBarObserver {
     }
 
     func stats() -> Stats {
+        let now = Self.clockMs()
         lock.lock(); defer { lock.unlock() }
-        return sharedStats
+        var out = sharedStats
+        out.relocationsPerMin = sharedRelocations.count(now: now)
+        return out
     }
 
     /// Reads per second of the safety poll right now (the AX notifications come on top).
@@ -153,7 +181,8 @@ final class ComposerBarObserver {
         queue.async { [weak self] in self?.scheduleRead(reason) }
     }
 
-    /// Search for the bar again (selected agent changed, ...); the read follows at once.
+    /// Search the bar's own window again (the selected agent changed: React may have replaced the bar);
+    /// the read follows at once. Other windows are not walked.
     func requestRelocate(_ reason: String) {
         queue.async { [weak self] in
             guard let self else { return }
@@ -162,9 +191,25 @@ final class ComposerBarObserver {
         }
     }
 
-    /// Synchronous read for the picker route's confirmation. Never call it from the observer's queue.
+    /// Synchronous read for the picker route's confirmation: the raw reading (not gated: the picker is open
+    /// on purpose). Never call it from the observer's queue.
     func readNow(trigger: String) -> ComposerBarReading? {
-        queue.sync { self.performRead(trigger: trigger, publish: true)?.reading }
+        queue.sync { self.performRead(trigger: trigger, publish: true)?.raw }
+    }
+
+    /// The newest menu Cursor announced (AXMenuOpened) at or after `since` (clock ms) whose label matches.
+    func openedMenu(since: Int64, matching: (String) -> Bool) -> AXUIElement? {
+        let now = Self.clockMs()
+        lock.lock()
+        sharedOpenedMenus.removeAll { now - $0.at > Self.openedMenuTTLms }
+        let candidates = sharedOpenedMenus.filter { $0.at >= since }.map(\.element)
+        lock.unlock()
+        for menu in candidates.reversed() {
+            let b = AXKit.batch(menu, [kAXDescriptionAttribute, kAXTitleAttribute])
+            if b.isDead { continue }
+            if matching(b.string(0) ?? b.string(1) ?? "") { return menu }
+        }
+        return nil
     }
 
     /// The located model button (relocating when needed), for the picker route.
@@ -232,16 +277,23 @@ final class ComposerBarObserver {
             if now - lastLocateAt >= locateBackoff.intervalMs(base: base, capMs: Self.locateCapMs) { locate(reason: "watchdog-not-located") }
             return
         }
-        if let window = located?.window, let app = appElement {
-            let focused: AXUIElement? = AXKit.attr(app, kAXFocusedWindowAttribute)
-            if let focused, !AXKit.same(focused, window) { pendingRelocate = "window-change" }
-        }
+        checkFocusedWindow(now: now)
+    }
+
+    /// Asks the policy whether the focused window needs a search (only when it changed to a window that is
+    /// neither the bar's nor known to be without one).
+    private func checkFocusedWindow(now: Int64) {
+        guard let app = appElement else { return }
+        let focused: AXUIElement? = AXKit.attr(app, kAXFocusedWindowAttribute)
+        let decision = relocation.focused(focused.map(WindowRef.init), located: located?.window.map(WindowRef.init), now: now)
+        if case .searchWindow(let window) = decision { pendingScopedSearch = window.element }
     }
 
     // MARK: - Reading (queue)
 
     private struct ReadResult {
-        let reading: ComposerBarReading
+        /// What was read (for the picker route's confirmation).
+        let raw: ComposerBarReading
         let ms: Double
     }
 
@@ -251,7 +303,13 @@ final class ComposerBarObserver {
         guard ensureApp() != nil else { return nil }
         if let reason = pendingRelocate {
             pendingRelocate = nil
-            locate(reason: reason)
+            // The bar's own window first; every window only when it is no longer there.
+            if let window = located?.window { locate(reason: reason, only: window, keepOnMiss: false) }
+            if located == nil { locate(reason: reason) }
+        }
+        if let window = pendingScopedSearch {
+            pendingScopedSearch = nil
+            locate(reason: "window-change", only: window, keepOnMiss: true)
         }
         if located == nil { return nil }   // the watchdog retries the search at its own pace
         let started = DispatchTime.now()
@@ -261,10 +319,27 @@ final class ComposerBarObserver {
             DispatchQueue.main.async { [weak self] in self?.onLost?("element-invalid") }
             if located != nil { outcome = readLocated() }
         }
-        guard let reading = outcome else { return nil }
+        guard let raw = outcome else { return nil }
         let ms = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
-        if publish { publishIfNeeded(reading, trigger: trigger, readMs: ms) }
-        return ReadResult(reading: reading, ms: ms)
+        if publish { publishIfNeeded(gated(raw), trigger: trigger, readMs: ms) }
+        return ReadResult(raw: raw, ms: ms)
+    }
+
+    /// The reading with a transient effort replaced by the last stable one; a doubtful change is re-read soon.
+    private func gated(_ raw: ComposerBarReading) -> ComposerBarReading {
+        var reading = raw
+        switch effortGate.filter(raw.effort, expanded: raw.expanded, now: Self.clockMs()) {
+        case .pass(let effort):
+            reading.effort = effort
+        case .hold(let stable, let confirmSoon):
+            if let stable { reading.effort = stable }
+            if confirmSoon {
+                queue.asyncAfter(deadline: .now() + .milliseconds(Self.confirmReadMs)) { [weak self] in
+                    self?.scheduleRead("confirm-effort")
+                }
+            }
+        }
+        return reading
     }
 
     private func publishIfNeeded(_ reading: ComposerBarReading, trigger: String, readMs: Double) {
@@ -351,23 +426,26 @@ final class ComposerBarObserver {
 
     private func tearDown(reason: String) {
         if let observer = axObserver {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+            observerRunLoop.remove(AXObserverGetRunLoopSource(observer))
         }
         axObserver = nil
         appElement = nil
         located = nil
         lastPublished = nil
         modeDebouncer.reset()
+        effortGate.reset()
+        relocation.reset()
+        lock.lock(); sharedOpenedMenus.removeAll(); lock.unlock()
         locateBackoff.recordHit()
         pid = 0
         updateStats { $0 = Stats() }
         emit(.note("composer bar observer reset: \(reason)"))
     }
 
-    private static let callback: AXObserverCallback = { _, _, notification, refcon in
+    private static let callback: AXObserverCallback = { _, element, notification, refcon in
         guard let refcon else { return }
         let me = Unmanaged<ComposerBarObserver>.fromOpaque(refcon).takeUnretainedValue()
-        me.notified(notification as String)
+        me.notified(notification as String, element: element)
     }
 
     private func installObserver(for element: AXUIElement) {
@@ -383,19 +461,27 @@ final class ComposerBarObserver {
             if AXObserverAddNotification(observer, element, name as CFString, refcon) == .success { added.append(name) }
             else { failed.append(name) }
         }
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        observerRunLoop.add(AXObserverGetRunLoopSource(observer))
         axObserver = observer
         emit(.note("composer bar observer on pid \(pid): notifications=\(added.count) failed=\(failed)"))
     }
 
-    /// Runs on the main run loop (where the observer's source lives): hop to the AX queue at once.
-    private func notified(_ name: String) {
+    /// Runs on the observer's own run loop thread: hop to the AX queue at once.
+    private func notified(_ name: String, element: AXUIElement) {
         let at = Self.clockMs()
-        updateStats { $0.notifications += 1; $0.lastNotificationAt = at }
+        lock.lock()
+        sharedStats.notifications += 1
+        sharedStats.lastNotificationAt = at
+        if name == "AXMenuOpened" {
+            sharedOpenedMenus.append((element, at))
+            if sharedOpenedMenus.count > 16 { sharedOpenedMenus.removeFirst(sharedOpenedMenus.count - 16) }
+        }
+        lock.unlock()
         queue.async { [weak self] in
             guard let self else { return }
             if Self.windowNotifications.contains(name) {
-                if name != "AXFocusedUIElementChanged" { self.pendingRelocate = "window-change" }
+                // Only a real change of the focused window can need a search (see `RelocationPolicy`).
+                if name != "AXFocusedUIElementChanged" { self.checkFocusedWindow(now: Self.clockMs()) }
                 DispatchQueue.main.async { [weak self] in self?.onWindowEvent?(name) }
             }
             self.scheduleRead(name)
@@ -418,19 +504,24 @@ final class ComposerBarObserver {
     }
 
     /// Finds the model button: class match first (lowest on screen when several), text fallback second.
-    private func locate(reason: String) {
-        lastLocateAt = Self.clockMs()
+    /// `only` limits the walk to one window; with `keepOnMiss` the cached bar stays when that window has none.
+    private func locate(reason: String, only: AXUIElement? = nil, keepOnMiss: Bool = false) {
+        let startedMs = Self.clockMs()
+        lastLocateAt = startedMs
+        lock.lock(); sharedRelocations.record(startedMs); lock.unlock()
         let started = Date()
         var nodes = 0
         var matched = "none"
         defer {
-            emit(.relocate(reason: reason, nodes: nodes, ms: Int(Date().timeIntervalSince(started) * 1000), matched: matched))
+            let scope = only == nil ? "all" : "window"
+            emit(.relocate(reason: "\(reason) scope=\(scope)", nodes: nodes, ms: Int(Date().timeIntervalSince(started) * 1000), matched: matched))
         }
         guard let app = appElement else { located = nil; return }
         let models = catalog
         var classHit: (button: AXUIElement, window: AXUIElement)?
         var fallbackHit: (button: AXUIElement, window: AXUIElement)?
-        for window in orderedWindows(app) {
+        let windows = only.map { [$0] } ?? orderedWindows(app)
+        for window in windows {
             var bestClass: (element: AXUIElement, y: CGFloat)?
             var bestFallback: (element: AXUIElement, y: CGFloat)?
             var frontier = [window]
@@ -458,14 +549,21 @@ final class ComposerBarObserver {
             }
             if let hit = bestClass { classHit = (hit.element, window); break }
             if fallbackHit == nil, let hit = bestFallback { fallbackHit = (hit.element, window) }
+            if bestFallback == nil, head >= frontier.count {   // walked completely: this window has no bar
+                relocation.noBar(in: WindowRef(element: window), now: Self.clockMs())
+            }
             if nodes >= Self.maxLocateNodes { break }
         }
         guard let chosen = classHit ?? fallbackHit else {
+            if let only { relocation.noBar(in: WindowRef(element: only), now: Self.clockMs()) }
+            if keepOnMiss, located != nil { return }
             located = nil
             updateStats { $0.located = false }
             locateBackoff.recordMiss()
             return
         }
+        relocation.found(in: WindowRef(element: chosen.window))
+        effortGate.reset()
         locateBackoff.recordHit()
         modeDebouncer.reset()
         matched = classHit != nil ? "class" : "fallback"

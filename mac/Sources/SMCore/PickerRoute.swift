@@ -1,27 +1,71 @@
 import Foundation
 
 /// Route B (the Agents window's model picker, driven through Accessibility) can fail in ways nobody
-/// can fix at runtime. After `maxConsecutiveFailures` failures in a row it is switched off for the
-/// session so later knob turns do not pay for it; an app restart (or the config flag) brings it back.
+/// can fix at runtime. After `maxConsecutiveFailures` failures in a row it rests for `cooldownMs` so the
+/// next knob turns do not pay for it, then it is tried again (it used to stay off until the app restarted,
+/// which left every later turn on the visible forward cycle).
 public struct PickerRouteHealth: Equatable, Sendable {
-    public static let maxConsecutiveFailures = 2
+    public static let maxConsecutiveFailures = 3
+    public static let cooldownMs: Int64 = 20_000
 
     public private(set) var consecutiveFailures = 0
-    public private(set) var disabled = false
+    public private(set) var disabledUntil: Int64?
 
     public init() {}
 
-    public mutating func recordSuccess() { consecutiveFailures = 0 }
+    public func isDisabled(now: Int64) -> Bool {
+        guard let until = disabledUntil else { return false }
+        return now < until
+    }
 
-    /// Returns true when this failure disabled the route.
+    public mutating func recordSuccess() {
+        consecutiveFailures = 0
+        disabledUntil = nil
+    }
+
+    /// Returns true when this failure starts a cooldown.
     @discardableResult
-    public mutating func recordFailure() -> Bool {
-        consecutiveFailures += 1
-        if consecutiveFailures >= Self.maxConsecutiveFailures, !disabled {
-            disabled = true
-            return true
+    public mutating func recordFailure(now: Int64) -> Bool {
+        if let until = disabledUntil, now >= until {   // the cooldown is over: a fresh count
+            disabledUntil = nil
+            consecutiveFailures = 0
         }
-        return false
+        consecutiveFailures += 1
+        guard consecutiveFailures >= Self.maxConsecutiveFailures, disabledUntil == nil else { return false }
+        disabledUntil = now + Self.cooldownMs
+        return true
+    }
+}
+
+/// Why a direct selection did not happen or did not work (the sync panel's `DIRECT-FAIL <reason>`).
+public enum DirectFailReason: String, Equatable, Sendable {
+    case directDisabled = "direct-disabled"
+    case modelUnknown = "model-unknown"
+    case axUnreachable = "ax-unreachable"
+    case routeCoolingDown = "picker-cooling-down"
+    case focusTooRecent = "ide-focus-too-recent"
+    case noRoute = "no-route"
+    case notLocated = "bar-not-located"
+    case triggerPress = "trigger-press-failed"
+    case rootMenuMissing = "root-menu-missing"
+    case parameterRowMissing = "parameter-row-missing"
+    case optionsMenuMissing = "options-menu-missing"
+    case valueRowMissing = "value-row-missing"
+    case valuePress = "value-press-failed"
+    case notConfirmed = "not-confirmed"
+    case setParamsRefused = "setparams-refused"
+    case setParamsFailed = "setparams-failed"
+}
+
+extension EffortRoutePlan {
+    /// Why the Accessibility picker route is left out of the plan (nil = it is in).
+    public static func pickerExclusion(directEnabled: Bool, axReachable: Bool, axPickerDisabled: Bool,
+                                       cursorFrontLongEnough: Bool) -> DirectFailReason? {
+        if !directEnabled { return .directDisabled }
+        if !axReachable { return .axUnreachable }
+        if axPickerDisabled { return .routeCoolingDown }
+        if !cursorFrontLongEnough { return .focusTooRecent }
+        return nil
     }
 }
 
@@ -58,6 +102,10 @@ public struct PickerOutcome: Equatable, Sendable {
     public var confirmed = false
     public var steps: [String] = []
     public var failure: String?
+    /// The stage that failed, for `DIRECT-FAIL <reason>`.
+    public var reason: DirectFailReason?
+    /// Attempts made (a failed first open of the menus is retried once).
+    public var attempts = 0
 
     public init() {}
 }

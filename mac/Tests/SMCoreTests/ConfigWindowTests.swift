@@ -51,12 +51,12 @@ final class KeyLightsProfileColourTests: XCTestCase {
         XCTAssertEqual(KeyLights.agentLights(profile: p, slots: slots)[1], slots.lights()[1])
     }
 
-    func testBaseRingStaysOffBetweenFlashes() {
+    func testBaseRingShowsTheEffortColour() {
         var p = Profile.cursorDefault(name: "p")
-        XCTAssertEqual(KeyLights.ring(profile: p, modeRGB: 0x3B82F6), .off)
-        XCTAssertEqual(KeyLights.ring(profile: p, modeRGB: nil), .off)
+        XCTAssertEqual(KeyLights.ring(profile: p, effortRGB: 0x3B82F6), LightSpec(rgb: 0x3B82F6, brightness: KeyLights.ringBrightness))
+        XCTAssertEqual(KeyLights.ring(profile: p, effortRGB: nil), .off, "no effort: nothing to show")
         p.ringRGB = 0x8B5CF6
-        XCTAssertEqual(KeyLights.ring(profile: p, modeRGB: 0x3B82F6), .off)
+        XCTAssertEqual(KeyLights.ring(profile: p, effortRGB: 0x3B82F6).rgb, 0x8B5CF6, "a fixed profile colour wins")
     }
 }
 

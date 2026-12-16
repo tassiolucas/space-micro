@@ -7,7 +7,6 @@ import SMCore
 /// Every label comes from `MenuBarModel` (SMCore); this view only lays it out and forwards intents.
 struct MenuBarPanel: View {
     @EnvironmentObject var app: AppModel
-    @Environment(\.openWindow) private var openWindow
     @State private var showsDiagnostics = false
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
@@ -49,8 +48,8 @@ struct MenuBarPanel: View {
     private func actions(_ menu: MenuBarModel) -> some View {
         VStack(spacing: 2) {
             PlasterActionRow(symbol: "slider.horizontal.3", title: MenuBarStrings.openConfig, trailing: "⌘,") {
-                openWindow(id: "config")
-                NSApp.activate(ignoringOtherApps: true)
+                StatusItemController.shared?.close()
+                ConfigWindowController.shared.show(model: app)
             }
             .keyboardShortcut(",", modifiers: .command)
             PlasterActionRow(symbol: "stethoscope", title: MenuBarStrings.diagnostics,

@@ -5,14 +5,33 @@ final class PickerRouteTests: XCTestCase {
     private let effort = EffortParameter(id: "effort", values: ["low", "medium", "high", "xhigh"],
                                          labels: ["Low", "Medium", "High", "Extra High"], title: "Effort")
 
-    func testTheRouteIsDisabledAfterTwoFailuresInARowAndASuccessResetsTheCount() {
+    func testTheRouteRestsAfterThreeFailuresInARowAndASuccessResetsTheCount() {
         var h = PickerRouteHealth()
-        XCTAssertFalse(h.recordFailure())
+        XCTAssertFalse(h.recordFailure(now: 0))
         h.recordSuccess()
-        XCTAssertFalse(h.recordFailure())
-        XCTAssertTrue(h.recordFailure())
-        XCTAssertTrue(h.disabled)
-        XCTAssertFalse(h.recordFailure(), "only the failure that disables reports it")
+        XCTAssertFalse(h.recordFailure(now: 10))
+        XCTAssertFalse(h.recordFailure(now: 20))
+        XCTAssertTrue(h.recordFailure(now: 30))
+        XCTAssertTrue(h.isDisabled(now: 31))
+        XCTAssertFalse(h.recordFailure(now: 40), "only the failure that starts the cooldown reports it")
+    }
+
+    func testTheCooldownEnds() {
+        var h = PickerRouteHealth()
+        for i in 0..<PickerRouteHealth.maxConsecutiveFailures { h.recordFailure(now: Int64(i)) }
+        XCTAssertTrue(h.isDisabled(now: 100))
+        XCTAssertFalse(h.isDisabled(now: 2 + PickerRouteHealth.cooldownMs))
+        XCTAssertFalse(h.recordFailure(now: 3 + PickerRouteHealth.cooldownMs), "a fresh count after the cooldown")
+        XCTAssertEqual(h.consecutiveFailures, 1)
+    }
+
+    func testPickerExclusionReasons() {
+        XCTAssertNil(EffortRoutePlan.pickerExclusion(directEnabled: true, axReachable: true, axPickerDisabled: false, cursorFrontLongEnough: true))
+        XCTAssertEqual(EffortRoutePlan.pickerExclusion(directEnabled: false, axReachable: true, axPickerDisabled: false, cursorFrontLongEnough: true), .directDisabled)
+        XCTAssertEqual(EffortRoutePlan.pickerExclusion(directEnabled: true, axReachable: false, axPickerDisabled: false, cursorFrontLongEnough: true), .axUnreachable)
+        XCTAssertEqual(EffortRoutePlan.pickerExclusion(directEnabled: true, axReachable: true, axPickerDisabled: true, cursorFrontLongEnough: true), .routeCoolingDown)
+        XCTAssertEqual(EffortRoutePlan.pickerExclusion(directEnabled: true, axReachable: true, axPickerDisabled: false, cursorFrontLongEnough: false), .focusTooRecent)
+        XCTAssertEqual(DirectFailReason.rootMenuMissing.rawValue, "root-menu-missing")
     }
 
     func testADisabledPickerRouteIsLeftOutOfThePlanAndSoIsAnImmatureFocus() {

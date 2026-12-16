@@ -291,6 +291,37 @@ final class EffortControllerTests: XCTestCase {
         XCTAssertEqual(r.directCalls.count, 1)
     }
 
+    /// Field log: the knob moved again while a direct selection ran; the new target fell to the visible
+    /// forward cycle. A new target now gets its own direct selection.
+    func testANewTargetDuringADirectSelectionGetsItsOwnDirectSelection() {
+        var c = EffortController(levels: 5)
+        _ = c.observe(1, now: 0)
+        c.directAllowed = true
+        _ = c.detent(1, now: 0)
+        XCTAssertEqual(c.next(now: 100), .direct(2))
+        c.directSent(now: 100)
+        _ = c.detent(1, now: 150)
+        _ = c.detent(1, now: 160)
+        _ = c.observe(2, now: 200)   // the first selection landed
+        XCTAssertEqual(c.next(now: 260), .direct(4))
+        c.directFailed()
+        XCTAssertEqual(c.next(now: 300), .press, "the same target is not retried: presses are the last resort")
+    }
+
+    func testDirectAttemptsPerRunAreBounded() {
+        var c = EffortController(levels: 6)
+        _ = c.observe(0, now: 0)
+        c.directAllowed = true
+        _ = c.detent(1, now: 0)
+        XCTAssertEqual(c.next(now: 100), .direct(1))
+        c.directFailed()
+        _ = c.detent(1, now: 110)
+        XCTAssertEqual(c.next(now: 200), .direct(2))
+        c.directFailed()
+        _ = c.detent(1, now: 210)
+        XCTAssertEqual(c.next(now: 300), .press, "at most \(EffortController.maxDirectAttempts) per run")
+    }
+
     func testDirectIsOffWhenNotAllowed() {
         var r = Run(levels: 4, at: 0)
         r.turn(1)
