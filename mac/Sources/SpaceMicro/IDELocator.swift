@@ -26,8 +26,8 @@ final class IDELocator {
                                      product: product(of: app.bundleURL), isFrontmost: app.processIdentifier == frontPID)
             }
         let next = CursorFamilyResolver.resolve(profileIDE: profileIDE, configuredBundleIDs: configuredBundleIDs, running: running)
-        let product = next.app?.product ?? product(of: NSWorkspace.shared.urlForApplication(withBundleIdentifier: next.bundleID))
-        let state = IDEStatePath.resolve(product: product, appName: next.name, applicationSupport: CursorStore.applicationSupport,
+        let info = next.app?.product ?? product(of: NSWorkspace.shared.urlForApplication(withBundleIdentifier: next.bundleID))
+        let state = IDEStatePath.resolve(product: info, appName: next.name, applicationSupport: CursorStore.applicationSupport,
                                          exists: { FileManager.default.fileExists(atPath: $0) })
         let changed = Self.identity(next) != Self.identity(resolved) || state.path != dbPath || state.found != dbFound
         resolved = next
