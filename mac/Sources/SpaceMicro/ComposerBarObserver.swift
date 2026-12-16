@@ -57,9 +57,20 @@ final class ComposerBarObserver {
     // Thread-shared state (any thread), guarded by `lock`.
     private let lock = NSLock()
     private var sharedCatalog: [CursorModel] = []
-    private var sharedBundleIDs: [String]
+    /// The IDE process (from `IDELocator`, the single source); 0 = not running.
+    private var sharedTargetPID: pid_t = 0
     private var sharedFrontmost = false
     private var sharedActivityAt: Int64 = -1_000_000
+    private var sharedStats = Stats()
+
+    /// What the sync panel shows about the observer (copied under `lock`).
+    struct Stats: Equatable {
+        var attached = false
+        var pid: pid_t = 0
+        var notifications = 0
+        var lastNotificationAt: Int64?
+        var located = false
+    }
 
     // Queue-confined state.
     private struct Located {
@@ -89,7 +100,7 @@ final class ComposerBarObserver {
     static let notRunningRetryMs: Int64 = 500
     static let locateCapMs: Int64 = 8000
 
-    init(bundleIDs: [String]) { sharedBundleIDs = bundleIDs }
+    init() {}
 
     // MARK: - Control (any thread)
 
@@ -105,8 +116,22 @@ final class ComposerBarObserver {
         }
     }
 
-    func setBundleIDs(_ ids: [String]) {
-        lock.lock(); sharedBundleIDs = ids; lock.unlock()
+    /// The IDE process to observe (Cursor or a renamed Cursor build); nil = not running. A new pid
+    /// re-attaches the AXObserver on the next read.
+    func setTarget(pid: pid_t?) {
+        lock.lock(); sharedTargetPID = pid ?? 0; lock.unlock()
+    }
+
+    func stats() -> Stats {
+        lock.lock(); defer { lock.unlock() }
+        return sharedStats
+    }
+
+    /// Reads per second of the safety poll right now (the AX notifications come on top).
+    var pollHz: Double { isActive() ? 1 / Self.activePollSeconds : 1 / (Self.activePollSeconds * Double(Self.idlePollEvery)) }
+
+    private func updateStats(_ change: (inout Stats) -> Void) {
+        lock.lock(); change(&sharedStats); lock.unlock()
     }
 
     func setCatalog(_ catalog: [CursorModel]) {
@@ -257,7 +282,7 @@ final class ComposerBarObserver {
         guard let loc = located else { return nil }
         let names = [kAXDescriptionAttribute, kAXTitleAttribute, kAXValueAttribute, AXKit.domClassList, kAXExpandedAttribute]
         let b = AXKit.batch(loc.button, names)
-        if b.isDead { located = nil; return nil }
+        if b.isDead { located = nil; updateStats { $0.located = false }; return nil }
         if b.isBusy || b.values.isEmpty { return nil }
         var raw = ComposerBarRaw(classList: b.strings(3) ?? [], description: b.string(0) ?? "", title: b.string(1) ?? "",
                                  value: b.string(2) ?? "", expanded: b.bool(4))
@@ -287,15 +312,20 @@ final class ComposerBarObserver {
 
     // MARK: - Application and notifications (queue)
 
+    private var targetPID: pid_t {
+        lock.lock(); defer { lock.unlock() }
+        return sharedTargetPID
+    }
+
     private func findCursor() -> NSRunningApplication? {
-        lock.lock(); let ids = sharedBundleIDs; lock.unlock()
-        return NSWorkspace.shared.runningApplications.first { ids.contains($0.bundleIdentifier ?? "") || $0.localizedName == "Cursor" }
+        let target = targetPID
+        return target == 0 ? nil : NSRunningApplication(processIdentifier: target)
     }
 
     /// The Cursor application element; (re)creates the AXObserver when Cursor (re)launches or its pid changes.
     @discardableResult
     private func ensureApp() -> AXUIElement? {
-        if let element = appElement, pid != 0, kill(pid, 0) == 0 { return element }
+        if let element = appElement, pid != 0, pid == targetPID, kill(pid, 0) == 0 { return element }
         // Cursor is not running: look for it twice a second, not on every 30 Hz tick.
         let attemptAt = Self.clockMs()
         if appElement == nil, attemptAt - lastEnsureAttemptAt < Self.notRunningRetryMs { return nil }
@@ -313,6 +343,9 @@ final class ComposerBarObserver {
         appElement = element
         installObserver(for: element)
         pendingRelocate = "cursor-started"
+        let attachedPID = pid
+        let attached = axObserver != nil
+        updateStats { $0 = Stats(attached: attached, pid: attachedPID) }
         return element
     }
 
@@ -327,6 +360,7 @@ final class ComposerBarObserver {
         modeDebouncer.reset()
         locateBackoff.recordHit()
         pid = 0
+        updateStats { $0 = Stats() }
         emit(.note("composer bar observer reset: \(reason)"))
     }
 
@@ -356,6 +390,8 @@ final class ComposerBarObserver {
 
     /// Runs on the main run loop (where the observer's source lives): hop to the AX queue at once.
     private func notified(_ name: String) {
+        let at = Self.clockMs()
+        updateStats { $0.notifications += 1; $0.lastNotificationAt = at }
         queue.async { [weak self] in
             guard let self else { return }
             if Self.windowNotifications.contains(name) {
@@ -426,6 +462,7 @@ final class ComposerBarObserver {
         }
         guard let chosen = classHit ?? fallbackHit else {
             located = nil
+            updateStats { $0.located = false }
             locateBackoff.recordMiss()
             return
         }
@@ -435,6 +472,7 @@ final class ComposerBarObserver {
         let parent = AXKit.parent(chosen.button)
         located = Located(button: chosen.button, parent: parent, grandparent: parent.flatMap { AXKit.parent($0) },
                           window: chosen.window, matchedBy: matched)
+        updateStats { $0.located = true }
     }
 
     private func emit(_ event: EffortTraceEvent) {

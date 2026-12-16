@@ -38,10 +38,11 @@ public struct IDETarget: Codable, Equatable, Sendable {
     ]
     private static let zedBundleIDs: Set<String> = ["dev.zed.Zed", "dev.zed.Zed-Preview"]
 
-    /// The target for any app; the driver follows from the bundle id.
-    public static func detect(bundleID: String, name: String) -> IDETarget {
+    /// The target for any app; the driver follows from the bundle id, and a product.json that identifies
+    /// a Cursor build (renamed or not) makes it a Cursor-type IDE.
+    public static func detect(bundleID: String, name: String, product: IDEProductInfo? = nil) -> IDETarget {
         let driver: IDEDriver
-        if bundleID == cursorBundleID { driver = .cursor }
+        if bundleID == cursorBundleID || product?.isCursorFamily == true { driver = .cursor }
         else if vscodeFamilyBundleIDs.contains(bundleID) { driver = .vscodeFamily }
         else if zedBundleIDs.contains(bundleID) { driver = .zed }
         else { driver = .generic }

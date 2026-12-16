@@ -303,3 +303,23 @@ final class ConfigStringsTests: XCTestCase {
         XCTAssertEqual(ConfigStrings.slotStatusRGB(.unbound), 0x94A3B8)
     }
 }
+
+final class StatusStripIDELinkTests: XCTestCase {
+    func testARenamedCursorBuildShowsLinked() {
+        let s = StatusStripModel(cursorLinked: true, ideName: "Grok Build", targetIDEName: "Grok Build", extensionConnected: true)
+        XCTAssertEqual(s.cursorText, "Grok Build · Conectado")
+        XCTAssertEqual(s.cursorTone, .ok)
+    }
+
+    func testLinkedWithoutTheExtensionWarns() {
+        let s = StatusStripModel(cursorLinked: true, targetIDEName: "Grok Build", extensionConnected: false)
+        XCTAssertEqual(s.cursorTone, .warn)
+        XCTAssertEqual(s.cursorText, "Grok Build · Conectado, sem extensão")
+    }
+
+    func testNotRunningNamesTheIDE() {
+        let s = StatusStripModel(cursorLinked: false, targetIDEName: "Grok Build")
+        XCTAssertEqual(s.cursorText, "Abra o Grok Build")
+        XCTAssertEqual(s.cursorTone, .off)
+    }
+}

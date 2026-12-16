@@ -95,13 +95,15 @@ enum HookInstaller {
 enum ExtensionInstaller {
     static func vsixURL() -> URL? { Bundle.main.url(forResource: "space-micro-bridge", withExtension: "vsix") }
 
-    static func install(completion: @escaping (Bool, String) -> Void) {
+    /// `cli` is the resolved IDE's command line tool (a renamed Cursor build has its own); Cursor's by default.
+    static func install(cli: String? = nil, completion: @escaping (Bool, String) -> Void) {
         guard let vsix = vsixURL() else { completion(false, "VSIX não encontrado no app (rode scripts/build-app.sh)"); return }
-        guard FileManager.default.isExecutableFile(atPath: Paths.cursorCLI) else {
-            completion(false, "CLI do Cursor não encontrado em \(Paths.cursorCLI)"); return
+        let tool = [cli, Paths.cursorCLI].compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0) }
+        guard let tool else {
+            completion(false, "CLI da IDE não encontrado em \(cli ?? Paths.cursorCLI)"); return
         }
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: Paths.cursorCLI)
+        p.executableURL = URL(fileURLWithPath: tool)
         p.arguments = ["--install-extension", vsix.path, "--force"]
         let pipe = Pipe()
         p.standardOutput = pipe

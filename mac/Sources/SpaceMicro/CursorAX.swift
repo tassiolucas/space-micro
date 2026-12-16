@@ -7,20 +7,36 @@ import SMCore
 /// As heurísticas (quais "abas" são chats) ficam em `tabHints` e podem ser afinadas
 /// com o diagnóstico "Exportar árvore de Acessibilidade" no menu.
 final class CursorAX {
-    var bundleIDs: [String]
     /// Pedaços de texto procurados nos ancestrais (descrição/título/identificador/classes DOM)
     /// para distinguir abas de chat/agente das abas de arquivo do editor.
     var tabHints = ["agent", "chat", "composer", "aichat", "conversation"]
+    /// Process of the Cursor-type IDE (from `IDELocator`, the single source); 0 = not running.
+    private var targetPID: pid_t = 0
 
-    init(bundleIDs: [String]) { self.bundleIDs = bundleIDs }
+    init() {}
+
+    /// The IDE process to read and drive (Cursor or a renamed Cursor build); nil = not running.
+    func setTarget(pid: pid_t?) {
+        stateLock.lock()
+        targetPID = pid ?? 0
+        stateLock.unlock()
+    }
+
+    private var pid: pid_t {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return targetPID
+    }
 
     var app: NSRunningApplication? {
-        NSWorkspace.shared.runningApplications.first { bundleIDs.contains($0.bundleIdentifier ?? "") || $0.localizedName == "Cursor" }
+        let p = pid
+        return p == 0 ? nil : NSRunningApplication(processIdentifier: p)
     }
 
     var isFrontmost: Bool {
-        guard let front = NSWorkspace.shared.frontmostApplication else { return false }
-        return bundleIDs.contains(front.bundleIdentifier ?? "") || front.localizedName == "Cursor"
+        let p = pid
+        guard p != 0, let front = NSWorkspace.shared.frontmostApplication else { return false }
+        return front.processIdentifier == p
     }
 
     func activate() { app?.activate() }

@@ -130,12 +130,14 @@ public struct EffortController: Equatable, Sendable {
         if observed == nil { observed = Self.unset }
     }
 
-    /// One knob detent (`delta` > 0 raises, < 0 lowers).
-    public mutating func detent(_ delta: Int, now: Int64) -> Detent {
+    /// One knob detent (`delta` > 0 raises, < 0 lowers). `shown` is the level on screen when it differs
+    /// from the observed one (a value the app kept after a session timed out): a new run starts from it.
+    public mutating func detent(_ delta: Int, now: Int64, from shown: Int? = nil) -> Detent {
         guard levels > 1 else { return .unsupported }
         guard delta != 0 else { return .atEdge }
         let sign = delta > 0 ? 1 : -1
-        guard let base = target ?? observed else {
+        let start = shown.flatMap { $0 >= 0 && $0 < levels ? $0 : nil }
+        guard let base = target ?? start ?? observed else {
             pendingSteps += sign
             lastDetentAt = now
             return .needsReading

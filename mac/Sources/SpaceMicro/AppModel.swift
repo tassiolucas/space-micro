@@ -38,7 +38,23 @@ final class AppModel: ObservableObject {
     let bridge = BridgeServer()
     let store = CursorStore()
     private let storeQueue = DispatchQueue(label: "space-micro.cursor-store", qos: .utility)
-    lazy var ax = CursorAX(bundleIDs: config.cursorBundleIDs)
+    lazy var ax = CursorAX()
+    /// Which process is the IDE (Cursor or a renamed Cursor build): the single source for AX, the bar
+    /// observer, the database and the status strip.
+    let ide = IDELocator()
+    /// The live sync panel (Diagnóstico); updated at 10 Hz only while it is shown.
+    let syncPanel = SyncPanelModel()
+    @Published private(set) var ideLinked = false
+    @Published private(set) var targetIDEName = "Cursor"
+    private var lastIDERefreshAt: Int64 = -1_000_000
+    private static let ideRefreshEveryMs: Int64 = 1000
+    /// The agent keys as an effort bar while the knob selects a level.
+    private var effortBar = EffortBarSession()
+    /// A model change read from the IDE during a knob session waits for the session to end.
+    private var deferredModelChange = false
+    private var sync = SyncDiagnostics()
+    private var lastSyncPanelAt: Int64 = 0
+    private var lastBarReading: ComposerBarReading?
 
     private var interpreter = InputInterpreter()
     private var picker = LiveModelPicker()
@@ -52,7 +68,7 @@ final class AppModel: ObservableObject {
     private var pacedKeys = PacedQueue<PacedKey>(minGapMs: 100)
     /// The single live source for model, effort and mode: the composer bar read through Accessibility,
     /// event driven (see `ComposerBarObserver`). The database is only the slow, low-confidence reconciler.
-    private lazy var observer = ComposerBarObserver(bundleIDs: config.cursorBundleIDs)
+    private lazy var observer = ComposerBarObserver()
     private lazy var pickerRoute = AXPickerRoute(observer: observer, cursorIsFrontmost: { [weak self] in self?.ax.isFrontmost ?? false })
     /// Route B (the picker menus) waits for the UI, so it never runs on the main thread.
     private let pickerQueue = DispatchQueue(label: "space-micro.picker-route", qos: .userInteractive)
@@ -128,9 +144,10 @@ final class AppModel: ObservableObject {
     }
 
     func start() {
+        loadProfiles()
+        refreshIDE(now: now(), force: true)
         loadCursorModels()
         applyConfig()
-        loadProfiles()
         if let data = try? Data(contentsOf: Paths.slots), let saved = try? JSONDecoder().decode(SlotManager.self, from: data) {
             slots = saved
         }
@@ -170,9 +187,15 @@ final class AppModel: ObservableObject {
         observer.setCatalog(modelCatalog.catalog)
         observer.onSample = { [weak self] sample in self?.barSample(sample) }
         observer.onWindowEvent = { [weak self] name in self?.pollAgentNow(reason: name) }
-        observer.onTrace = { [weak self] event, date in self?.trace(event, at: date) }
+        observer.onTrace = { [weak self] event, date in
+            self?.trace(event, at: date)
+            if case .relocate(let reason, let nodes, let ms, let matched) = event {
+                self?.syncEvent(.relocate, "\(reason) matched=\(matched) nodes=\(nodes) \(ms) ms")
+            }
+        }
         observer.onLost = { [weak self] reason in self?.pollAgentNow(reason: "bar-lost: \(reason)") }
         observer.start()
+        syncPanel.onCopy = { [weak self] in self?.copyEffortLog() }
 
         // .common (not the default mode) so menus, modal alerts and event tracking do not stop the
         // heartbeat; without hello every 1 s the firmware drops back to plug and play after 3 s.
@@ -193,7 +216,8 @@ final class AppModel: ObservableObject {
         if id != Bundle.main.bundleIdentifier {
             lastExternalApp = ExternalApp(bundleID: id, name: app.localizedName ?? id)
         }
-        guard config.cursorBundleIDs.contains(id) else {
+        refreshIDE(now: now(), force: true)
+        guard ide.resolved.matches(bundleID: id) else {
             cursorFrontSince = nil
             return
         }
@@ -210,16 +234,20 @@ final class AppModel: ObservableObject {
 
     /// "Usar o app da frente" in the configuration window: the edited profile now drives that app.
     func frontAppTarget() -> IDETarget? {
-        lastExternalApp.map { IDETarget.detect(bundleID: $0.bundleID, name: $0.name) }
+        lastExternalApp.map { app in
+            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleID)
+            return IDETarget.detect(bundleID: app.bundleID, name: app.name, product: ide.product(of: url))
+        }
     }
 
-    /// Apps that can be chosen as the IDE of a profile: the ones running now, plus Cursor.
+    /// Apps that can be chosen as the IDE of a profile: the ones running now, plus Cursor. A renamed
+    /// Cursor build (its product.json says so) is offered as a Cursor-type IDE.
     func runningApps() -> [IDETarget] {
         let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
         let targets = apps.compactMap { app in
-            app.bundleIdentifier.map { IDETarget.detect(bundleID: $0, name: app.localizedName ?? $0) }
+            app.bundleIdentifier.map { IDETarget.detect(bundleID: $0, name: app.localizedName ?? $0, product: ide.product(of: app.bundleURL)) }
         }
-        let withCursor = targets.contains { $0.bundleID == IDETarget.cursorBundleID } ? targets : [IDETarget.cursor] + targets
+        let withCursor = targets.contains { $0.driver == .cursor } ? targets : [IDETarget.cursor] + targets
         return withCursor.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
@@ -263,6 +291,29 @@ final class AppModel: ObservableObject {
         withIDE(work)
     }
 
+    /// Resolves the IDE again (every second, on app activation and on profile changes) and points every
+    /// reader at it. Cheap: product.json files are cached per bundle.
+    private func refreshIDE(now t: Int64, force: Bool = false) {
+        guard force || t - lastIDERefreshAt >= Self.ideRefreshEveryMs else { return }
+        lastIDERefreshAt = t
+        let changed = ide.refresh(profileIDE: interpreter.profile.ide, configuredBundleIDs: config.cursorBundleIDs)
+        if ideLinked != ide.resolved.isRunning { ideLinked = ide.resolved.isRunning }
+        if targetIDEName != ide.resolved.name { targetIDEName = ide.resolved.name }
+        guard changed || force else { return }
+        ax.setTarget(pid: ide.pid)
+        observer.setTarget(pid: ide.pid)
+        let dbChanged = store.path != ide.dbPath
+        store.setPath(ide.dbPath)
+        guard changed else { return }
+        trace(.note("IDE resolved: \(ide.summary)"))
+        syncEvent(.ide, "\(ide.resolved.name) pid=\(ide.pid.map { String($0) } ?? "-") db=\(ide.dbFound ? "ok" : "missing")")
+        observer.requestRelocate("ide-resolved")
+        if dbChanged {
+            lastSnapshotAt = 0
+            loadCursorModels()
+        }
+    }
+
     // MARK: - Profiles
 
     private func loadProfiles() {
@@ -284,6 +335,7 @@ final class AppModel: ObservableObject {
         guard n != activeProfile else { return }
         activeProfile = n
         interpreter.profile = profiles.profile(number: n)
+        refreshIDE(now: now(), force: true)
         lightsDirty = true
         note("Perfil \(n)")
     }
@@ -294,6 +346,7 @@ final class AppModel: ObservableObject {
         profiles = set
         saveProfiles()
         interpreter.profile = profiles.profile(number: activeProfile)
+        refreshIDE(now: now(), force: true)
         lightsDirty = true
     }
 
@@ -381,8 +434,7 @@ final class AppModel: ObservableObject {
         interpreter.longPressMs = config.longPressMs
         interpreter.invertEncoder = config.invertEncoder
         joystick.repeatMs = Int64(config.scrollRepeatMs)
-        ax.bundleIDs = config.cursorBundleIDs
-        observer.setBundleIDs(config.cursorBundleIDs)
+        refreshIDE(now: now(), force: true)
         modelIndex = min(modelIndex, max(0, config.models.count - 1))
     }
 
@@ -435,7 +487,9 @@ final class AppModel: ObservableObject {
             sendPaced(key, now: t)
             if pacedKeys.isEmpty { scheduleQuickSync() }
         }
+        refreshIDE(now: t)
         effortTick(now: t)
+        effortSessionTick(now: t)
         if t >= pickerSettleUntil, let action = pickerKeys.pop(now: t) { sendPicker(action, now: t) }
         confirmPickerIfIdle(now: t)
         if joystick.tick(now: t) != nil { runJoystick(joystickCommand) }
@@ -450,6 +504,7 @@ final class AppModel: ObservableObject {
         if !mirror.isBarFresh(now: t), t - lastLiveSyncAt >= Self.dbReconcileEveryMs { syncWithCursor(now: t) }
         let frameChanged = refreshLightFrame(now: t)
         if device != nil, lightsDirty || frameChanged || t - lastLightsPush >= 2000 { pushLights(now: t) }
+        publishSyncPanel(now: t)
     }
 
     // MARK: - Cursor database (conversation titles and selection)
@@ -525,7 +580,8 @@ final class AppModel: ObservableObject {
         }
         let frame = LightFrameBuilder.frame(LightState(
             profile: interpreter.profile, slots: slots, statusColors: config.statusColors,
-            effortRGB: effortRGB, modeRGB: modeRGB, bindingSlot: bindingSlot, ringFlashRGB: flashRGB))
+            effortRGB: effortRGB, modeRGB: modeRGB, bindingSlot: bindingSlot, ringFlashRGB: flashRGB,
+            effortBar: effortBar.lights(now: t, colors: effortLevelColors)))
         guard frame != lightFrame else { return false }
         lightFrame = frame
         return true
@@ -536,6 +592,10 @@ final class AppModel: ObservableObject {
         lastLightsPush = t
         refreshLightFrame(now: t)
         keyboard.send(DeviceCodec.lights(frame: lightFrame))
+        sync.ringRGB = lightFrame.ringRGB
+        sync.agentBar = EffortBar.describe(lightFrame.agents,
+                                           selected: effortBar.isActive ? EffortBar.key(forLevel: effortBar.level, count: effortBar.count) : nil)
+        sync.frameSentAtMs = t
     }
 
     // MARK: - Mensagens do teclado
@@ -816,13 +876,19 @@ final class AppModel: ObservableObject {
         let t = now()
         lastInputAt = t
         let direction = delta > 0 ? 1 : -1
-        var moved = false
         var needsReading = false
         for _ in 0..<abs(delta) {
-            let result = effort.controller.detent(direction, now: t)
+            let result = effort.controller.detent(direction, now: t, from: effort.levelIndex)
             trace(.detent(delta: direction, outcome: Self.traceName(of: result)))
+            if !effort.authority.isSessionActive { sync.ticks = 0 }
+            sync.ticks += 1
+            syncEvent(.tick, "\(direction > 0 ? "+1" : "-1") \(Self.traceName(of: result))")
             switch result {
-            case .moved: moved = true
+            case .moved(let level):
+                // The app owns the level from the first detent: the bar shows it at once, IDE echoes are ignored.
+                effort.authority.knobTick(target: level, now: t)
+                if let count = effort.levelCount { effortBar.select(level: level, count: count, now: t) }
+                syncEvent(.target, describeLevel(level))
             case .needsReading: needsReading = true
             case .atEdge: beep(500, 40)
             case .unsupported: break
@@ -836,7 +902,56 @@ final class AppModel: ObservableObject {
             observer.requestRead("needs-reading")
             if !mirror.isBarFresh(now: t) { syncWithCursor(now: t, force: true) }
         }
-        effortChanged(flash: moved)
+        effortChanged(flash: false)   // the ring takes the level's colour when the knob rests (commit)
+        if device != nil { pushLights(now: t) } else { refreshLightFrame(now: t) }
+    }
+
+    /// The knob session's clock: commit when the knob rests, the bar's hold, the confirmation timeout.
+    private func effortSessionTick(now t: Int64) {
+        switch effortBar.advance(now: t) {
+        case .committed(let level):
+            effort.authority.commit(now: t)
+            syncEvent(.commit, describeLevel(level))
+            if let rgb = effortRGB {
+                trace(.ring(rgb: rgb, reason: "effort committed \(effort.summary ?? "?")"))
+                flashRing(rgb: rgb, ms: Self.effortRingMs)
+            }
+            if let summary = effort.summary { note("Esforço: \(summary)") }
+        case .ended:
+            lightsDirty = true
+        case nil:
+            break
+        }
+        if let ending = effort.authority.tick(now: t) { sessionEnded(ending) }
+    }
+
+    /// The IDE never confirmed the target (or the controller gave up): log it, stop acting, keep the app's value.
+    private func sessionEnded(_ ending: EffortAuthority.Ending) {
+        let (reason, level): (String, Int) = {
+            switch ending {
+            case .timedOut(let level): return ("no confirmation from the IDE in \(EffortAuthority.confirmTimeoutMs) ms", level)
+            case .gaveUp(let level): return ("the controller stopped before the IDE showed the target", level)
+            }
+        }()
+        trace(.verification("session ended: \(reason); keeping the app's value \(describeLevel(level)) on the keyboard"))
+        syncEvent(.timeout, "\(describeLevel(level)) \(reason)")
+        effort.controller.abandon()
+        cancelDirect()
+        endSessionDeferrals()
+        effortChanged(flash: false)
+    }
+
+    /// A model change read during the session is applied now.
+    private func endSessionDeferrals() {
+        guard deferredModelChange else { return }
+        deferredModelChange = false
+        adoptMirroredModel()
+    }
+
+    private func describeLevel(_ level: Int?) -> String { effort.traceState.describe(level) }
+
+    private func syncEvent(_ kind: SyncEventKind, _ detail: String) {
+        sync.log.append(SyncEvent(atMs: now(), kind: kind, detail: detail))
     }
 
     private static func traceName(of detent: EffortController.Detent) -> String {
@@ -870,17 +985,21 @@ final class AppModel: ObservableObject {
             attemptDirect(level: level)
         case .finished(let level, let unverified):
             trace(.verification("finished on observed \(level)\(unverified ? " (direct selection, unverified: no readable label)" : "")"))
+            if effort.authority.controllerFinished(level: level) {
+                syncEvent(.confirm, "\(describeLevel(level))\(unverified ? " (unverified)" : "")")
+                endSessionDeferrals()
+            }
             effortChanged(flash: false)
         case .gaveUp(let level):
-            trace(.verification("gave up after \(effort.controller.maxPresses) presses: adopting observed \(level)"))
+            trace(.verification("gave up after \(effort.controller.maxPresses) presses: observed \(level)"))
             note("Esforço: não consegui chegar ao nível pedido")
             beep(400, 60)
-            effortChanged(flash: true)   // snap the UI to what Cursor really shows
+            if let ending = effort.authority.giveUp() { sessionEnded(ending) } else { effortChanged(flash: false) }
         case .blindStop(let level):
-            trace(.blindStop("\(EffortController.blindStopPresses) presses in a row changed nothing: adopting observed \(level)"))
+            trace(.blindStop("\(EffortController.blindStopPresses) presses in a row changed nothing: observed \(level)"))
             note("Esforço: o Cursor não respondeu aos toques")
             beep(400, 60)
-            effortChanged(flash: true)
+            if let ending = effort.authority.giveUp() { sessionEnded(ending) } else { effortChanged(flash: false) }
         case .blind(let count):
             sendBlind(count: count, now: t)
         }
@@ -890,8 +1009,15 @@ final class AppModel: ObservableObject {
     /// as one unverified burst. Never retried, never repeated one press at a time.
     private func sendBlind(count: Int, now t: Int64) {
         trace(.fallback("no live bar reading: ONE blind burst of \(count) presses, unverified, no retries"))
+        sync.route = "blind"
+        syncEvent(.action, "blind burst x\(count)")
+        let target = effort.controller.target
         effort.controller.blindSent(now: t)
-        effortChanged(flash: true)
+        if let target, effort.authority.controllerFinished(level: target) {
+            syncEvent(.confirm, "\(describeLevel(target)) (blind, unverified)")
+            endSessionDeferrals()
+        }
+        effortChanged(flash: false)
         guard drivesCursor, count > 0 else { return }
         if bridge.supportsCycleN {
             bridge.cycle(commands: Self.effortCommands, count: count, timeout: Self.pressTimeoutSeconds + 0.4 * Double(count)) { [weak self] reply in
@@ -921,6 +1047,7 @@ final class AppModel: ObservableObject {
     /// A reading of the composer bar arrived (an AX notification or the safety poll): adopt it at once.
     private func barSample(_ sample: ComposerBarObserver.Sample) {
         let t = now()
+        lastBarReading = sample.reading
         let change = mirror.apply(bar: sample.reading, catalog: modelCatalog.catalog, now: t)
         if !change.isEmpty {
             trace(.bar(trigger: sample.trigger, detail: Self.describe(sample.reading), readMs: sample.readMs), at: sample.at)
@@ -951,6 +1078,12 @@ final class AppModel: ObservableObject {
     }
 
     private func adoptMirroredModel() {
+        if effort.authority.isSessionActive {
+            // One-way authority: the knob session is not re-targeted by what the IDE shows meanwhile.
+            deferredModelChange = true
+            syncEvent(.echoIgnored, "model \(mirror.modelID ?? "-") (applied after the session)")
+            return
+        }
         guard let id = mirror.modelID else {
             currentModelID = nil   // unknown model: no levels are guessed
             refreshEffortSupport()
@@ -985,20 +1118,41 @@ final class AppModel: ObservableObject {
     private func adoptMirroredEffort(change: LiveMirror.Change, source: ObservationSource, now t: Int64) {
         guard case .known = effort.support else { return }
         guard let level = mirror.effortLevel else {
-            if change.contains(.effort), mirror.effort == nil {
+            if change.contains(.effort), mirror.effort == nil, !effort.authority.isSessionActive {
                 effort.forgetLevel()
                 effortChanged(flash: false)
             }
             return
         }
         let before = effort.levelIndex
-        let observation = effort.controller.observe(level, now: t, source: source)
+        let observation = effort.controller.observe(level, now: t, source: source)   // the controller always sees it
         let key = "\(source.rawValue):\(level)"
-        if change.contains(.effort) || key != lastAXTraceKey {
+        let isNew = change.contains(.effort) || key != lastAXTraceKey
+        if isNew {
             lastAXTraceKey = key
             trace(.observe(source: source.rawValue, raw: level, detail: Self.traceName(of: observation)))
+            recordEffortRead(level, source: source, now: t)
         }
-        handle(observation, before: before)
+        switch effort.authority.reading(level, now: t) {
+        case .ignoredEcho:
+            if isNew { syncEvent(.echoIgnored, "\(source.rawValue) \(describeLevel(level))") }
+            if case .changed(let from, let to, let latency) = observation { trace(.changeSeen(from: from, to: to, latencyMs: latency)) }
+        case .confirmed:
+            syncEvent(.confirm, "\(source.rawValue) \(describeLevel(level))")
+            trace(.verification("the IDE confirmed the target \(describeLevel(level))"))
+            endSessionDeferrals()
+            effortChanged(flash: false)
+        case .follow:
+            handle(observation, before: before)
+        }
+    }
+
+    private func recordEffortRead(_ level: Int, source: ObservationSource, now t: Int64) {
+        syncEvent(.read, "\(source.rawValue) \(describeLevel(level))")
+        switch source {
+        case .accessibility: sync.ideEffort = describeLevel(level); sync.ideEffortAtMs = t
+        case .database: sync.dbEffort = describeLevel(level); sync.dbEffortAtMs = t
+        }
     }
 
     /// The live source line of the Diagnóstico menu; degrades the controller to "blind" when the bar went quiet.
@@ -1046,7 +1200,11 @@ final class AppModel: ObservableObject {
         guard change.contains(.agent) else { return }
         lastAgentChangeAt = t
         trace(.agentChange(from: previous, to: id))
+        syncEvent(.agent, "\(previous ?? "-") -> \(id ?? "-")")
         effort.controller.abandon()   // a run toward the old agent's target must not continue
+        effort.authority.cancel()     // outside a knob session the app follows the IDE again
+        effortBar.cancel()
+        deferredModelChange = false
         cancelDirect()
         lastParameters = [:]
         lastSnapshotAt = 0            // titles and slots follow at once
@@ -1085,6 +1243,8 @@ final class AppModel: ObservableObject {
         guard drivesCursor else { abandonEffort("Esforço só existe no Cursor"); return }
         effort.controller.pressSent(now: t)
         let number = effort.controller.presses
+        sync.route = "cycle"
+        syncEvent(.action, "press #\(number)")
         guard bridge.supportsCycleN else {
             trace(.press(number: number, route: "keystroke (extension without cycleN)"))
             keystrokePress()
@@ -1142,12 +1302,15 @@ final class AppModel: ObservableObject {
         trace(.direct(route: "plan", detail: "routes=\(routes.map(\.rawValue)) target=\(level)(\(parameter.values[level])) enabled=\(config.effortDirectSelect)"
                       + " window=\(mirror.windowKind.rawValue) pickerDisabled=\(pickerHealth.disabled) frontLongEnough=\(cursorFrontLongEnough)"))
         directBusy = true
+        sync.route = "direct (" + routes.map(\.rawValue).joined(separator: " > ") + ")"
+        syncEvent(.action, "direct \(describeLevel(level)) routes=\(routes.map(\.rawValue))")
         runDirect(routes, level: level, parameter: parameter, modelID: modelID, generation: directGeneration)
     }
 
     private func runDirect(_ routes: [EffortRoute], level: Int, parameter: EffortParameter, modelID: String, generation: Int) {
         guard generation == directGeneration else { return }   // the agent or model changed meanwhile
         guard let route = routes.first, route != .step else {
+            sync.route = "cycle"
             directBusy = false
             trace(.direct(route: "step", detail: "no direct route worked: one press at a time"))
             effort.controller.directFailed()
@@ -1535,7 +1698,7 @@ final class AppModel: ObservableObject {
 
     func installExtension() {
         note("Instalando extensão ponte no Cursor…")
-        ExtensionInstaller.install { [weak self] ok, out in
+        ExtensionInstaller.install(cli: ide.cliPath) { [weak self] ok, out in
             self?.note(ok ? "Extensão instalada. Recarregue a janela do Cursor." : "Falha: \(out)")
         }
     }
@@ -1578,10 +1741,51 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Diagnóstico: copies the last lines of the effort trace to the clipboard.
+    /// Every field of the sync panel, from the live state (the panel and the copied log use the same).
+    private func makeSyncDiagnostics(now t: Int64) -> SyncDiagnostics {
+        var d = sync
+        let resolved = ide.resolved
+        d.ideName = resolved.name
+        d.ideBundleID = resolved.bundleID
+        d.idePID = resolved.pid
+        d.ideReason = resolved.reason.rawValue
+        d.dbPath = ide.dbPath
+        d.dbFound = ide.dbFound
+        d.extensionConnected = extensionConnected
+        d.extensionWindowID = bridge.routedWindowID
+        let stats = observer.stats()
+        d.axAttached = stats.attached && stats.located
+        d.axNotifications = stats.notifications
+        d.lastNotificationAtMs = stats.lastNotificationAt
+        d.pollHz = observer.pollHz
+        if let bar = lastBarReading {
+            d.barText = bar.text
+            d.barModel = "\(bar.model)"
+            d.barEffort = "\(bar.effort)"
+            d.barMode = bar.modeID
+            d.pickerOpen = bar.expanded == true
+        }
+        d.selectedAgentID = selectedAgentID
+        d.sessionActive = effort.authority.isSessionActive
+        d.targetLevel = (effort.authority.target ?? effort.controller.target).map { describeLevel($0) }
+        d.barState = effortBar.phase.rawValue
+        d.authority = effort.authority.owner.rawValue + (effort.authority.pinnedLevel.map { " (fixo em \(describeLevel($0)))" } ?? "")
+        d.presses = effort.controller.presses
+        d.ignoredEchoes = effort.authority.ignoredEchoes
+        return d
+    }
+
+    /// Refreshes the sync panel at 10 Hz while it is shown.
+    private func publishSyncPanel(now t: Int64) {
+        guard syncPanel.visible, t - lastSyncPanelAt >= SyncPanelModel.refreshMs else { return }
+        lastSyncPanelAt = t
+        syncPanel.update(makeSyncDiagnostics(now: t), now: t)
+    }
+
+    /// Diagnóstico: copies the sync panel's fields and the last lines of the effort trace to the clipboard.
     func copyEffortLog() {
-        let text = effortLog.tail(lines: 200)
-        guard !text.isEmpty else { note(EffortDiagnosticsStrings.logEmpty); return }
+        let t = now()
+        let text = makeSyncDiagnostics(now: t).logText(now: t, traceTail: effortLog.tail(lines: 200))
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         note(EffortDiagnosticsStrings.logCopied)

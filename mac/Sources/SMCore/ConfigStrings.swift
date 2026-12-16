@@ -46,6 +46,9 @@ public enum ConfigStrings {
     public static let deviceMissingBanner = "Teclado desconectado: o mapa está esmaecido, mas você pode continuar editando."
     public static let statusConnection = "Conexão"
     public static let statusCursor = "Cursor"
+    public static let linked = "Conectado"
+    public static let linkedWithoutExtension = "Conectado, sem extensão"
+    public static func openIDE(_ name: String) -> String { "Abra o \(name)" }
     public static let statusModel = "Modelo"
     public static let statusMode = "Modo"
     public static let statusEffort = "Esforço"
