@@ -118,6 +118,27 @@ final class CursorFamilyResolverTests: XCTestCase {
         XCTAssertNil(r.pid)
     }
 
+    func testTheFactoryCursorProfileFindsARenamedBuildWhenCursorIsClosed() {
+        let r = CursorFamilyResolver.resolve(profileIDE: IDETarget.cursor, configuredBundleIDs: configured, running: [finder, grok])
+        XCTAssertEqual(r.bundleID, grokID)
+        XCTAssertEqual(r.reason, .product)
+        XCTAssertEqual(r.pid, 42)
+    }
+
+    func testTheFactoryCursorProfileKeepsCursorWhileItRuns() {
+        let r = CursorFamilyResolver.resolve(profileIDE: IDETarget.cursor, configuredBundleIDs: configured, running: [grok, cursor])
+        XCTAssertEqual(r.bundleID, IDETarget.cursorBundleID)
+        XCTAssertEqual(r.reason, .profile)
+        XCTAssertEqual(r.pid, 7)
+    }
+
+    func testTheFactoryCursorProfileWithNothingRunningStaysOnCursor() {
+        let r = CursorFamilyResolver.resolve(profileIDE: IDETarget.cursor, configuredBundleIDs: configured, running: [finder])
+        XCTAssertEqual(r.bundleID, IDETarget.cursorBundleID)
+        XCTAssertEqual(r.reason, .profile)
+        XCTAssertFalse(r.isRunning)
+    }
+
     func testAProfileWithoutCursorControlFallsBackToConfiguredIDs() {
         let vscode = IDETarget(name: "Code", bundleID: "com.microsoft.VSCode", driver: .vscodeFamily)
         let r = CursorFamilyResolver.resolve(profileIDE: vscode, configuredBundleIDs: configured, running: [grok, cursor])

@@ -132,14 +132,19 @@ public struct ResolvedIDE: Equatable, Sendable {
 public enum CursorFamilyResolver {
     /// Picks the Cursor-type IDE:
     /// 1. the active profile's IDE when it is bound as Cursor-type (the user said so), running or not;
+    ///    the factory binding (stock Cursor) only while Cursor runs, so a profile nobody re-bound still
+    ///    finds a renamed build through 2 and 3;
     /// 2. a running app whose bundle id is configured (`cursorBundleIDs`, in that order);
     /// 3. a running app whose product.json identifies a Cursor build;
-    /// 4. not running: the first configured bundle id (status "Abra o Cursor").
+    /// 4. not running: the profile's IDE, else the first configured bundle id (status "Abra o Cursor").
     /// Among several instances the frontmost wins.
     public static func resolve(profileIDE: IDETarget?, configuredBundleIDs: [String], running: [RunningIDEApp]) -> ResolvedIDE {
+        var profileFallback: ResolvedIDE?
         if let ide = profileIDE, ide.driver == .cursor, !ide.bundleID.isEmpty {
             let app = pick(running.filter { $0.bundleID == ide.bundleID })
-            return ResolvedIDE(bundleID: ide.bundleID, name: app?.name ?? ide.name, app: app, reason: .profile)
+            let resolved = ResolvedIDE(bundleID: ide.bundleID, name: app?.name ?? ide.name, app: app, reason: .profile)
+            if app != nil || ide.bundleID != IDETarget.cursorBundleID { return resolved }
+            profileFallback = resolved
         }
         for id in configuredBundleIDs {
             if let app = pick(running.filter { $0.bundleID == id }) {
@@ -149,6 +154,7 @@ public enum CursorFamilyResolver {
         if let app = pick(running.filter { $0.product?.isCursorFamily == true }) {
             return ResolvedIDE(bundleID: app.bundleID, name: app.name, app: app, reason: .product)
         }
+        if let profileFallback { return profileFallback }
         let id = configuredBundleIDs.first ?? IDETarget.cursorBundleID
         return ResolvedIDE(bundleID: id, name: IDETarget.cursor.name, app: nil, reason: .configured)
     }
