@@ -77,7 +77,7 @@ public struct ProfileEditor: Equatable, Sendable {
         return String(trimmed.prefix(maxNameLength))
     }
 
-    /// nil colour on a key = automatic/off; on the ring = back to following the mode.
+    /// nil colour on a key = automatic/off; on the ring = back to showing the effort colour.
     public mutating func setColor(_ rgb: UInt32?, for control: ControlID) {
         let value = rgb.map { $0 & 0xFFFFFF }
         switch control {
