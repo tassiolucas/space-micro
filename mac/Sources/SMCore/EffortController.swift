@@ -1,289 +1,271 @@
 import Foundation
 
-/// Closed-loop controller for the effort parameter of the model Cursor is using.
+/// Where an observed level came from. Accessibility reads what Cursor's UI shows right now;
+/// the database mirror can lag or describe another composer, so it is low-confidence.
+public enum ObservationSource: String, Equatable, Sendable {
+    case accessibility = "ax"
+    case database = "db"
+}
+
+/// Step-and-observe controller for the effort parameter of the model Cursor is using.
 ///
-/// Cursor can only cycle the parameter forward (and wraps), so the knob works on a *target*:
-/// each detent moves `target` by one level (clamped, never wrapping) and the controller plans the
-/// forward presses from `applied` (what Cursor is believed to hold) to `target`.
+/// Cursor can only cycle the parameter forward (and wraps), and acknowledged presses are not the
+/// same as effective presses, so nothing is ever counted as applied. The knob moves a *target*
+/// (one level per detent, clamped, never wrapping) and the controller works from the latest
+/// *observed* level:
 ///
-/// - Detents are coalesced: nothing is planned until the knob rested for `coalesceMs`, so a quick
-///   turn becomes one burst to the final level.
-/// - A planned burst is "in flight" until delivery is reported; new detents during that time only
-///   move `target`, and the next burst is planned from the updated `applied`.
-/// - After delivery, database readings (sampled at least `settleMs` after the ack) are compared
-///   with `applied`: equal = confirmed. A *different* reading is only acted on once it stayed the
-///   same for `stableMs` (`staleStableMs` when it equals the level before the burst, which is what
-///   a lagging database looks like): then re-plan (at most `maxRetries`), then adopt the reading.
-///   Acting on a single lagging reading would press the same burst twice.
-/// - A delivery whose answer never came (`deliveryUnknown`) may or may not have run: the controller
-///   forgets `applied` and re-reads it before planning anything else, never replaying the burst.
+/// - once the knob rested for `coalesceMs`: observed == target ends the run; otherwise it asks for
+///   one direct selection (once per run) and then for ONE press at a time;
+/// - after a press (or a direct selection) it waits until the observed value CHANGES, up to a
+///   timeout, then decides again from what it sees: a lost press is retried, a double-effect press
+///   is corrected, nothing stays offset;
+/// - at most `2 x levels` presses per run, then the observed level is adopted and the run ends;
+/// - new detents only move the target; with only the database to observe (low confidence) presses
+///   are at least `dbMinGapMs` apart and a stale database reading is ignored right after a run.
 ///
-/// Levels are 0-based indices into the parameter values. `EffortController.unset` (-1) means
-/// Cursor has no stored value: its next press goes to the first level.
-/// Pure logic: no I/O, all time comes in as `now` (milliseconds).
+/// Levels are 0-based indices into the parameter values; `unset` (-1) means Cursor has no stored
+/// value (its next press goes to the first level). Pure logic: all time comes in as `now` (ms).
 public struct EffortController: Equatable, Sendable {
     public static let unset = -1
-    public static let coalesceMs: Int64 = 180
-    public static let settleMs: Int64 = 800
-    public static let verifyTimeoutMs: Int64 = 6000
-    public static let stableMs: Int64 = 500
-    public static let staleStableMs: Int64 = 1500
+    public static let coalesceMs: Int64 = 200
+    public static let axChangeTimeoutMs: Int64 = 700
+    public static let dbChangeTimeoutMs: Int64 = 1500
+    public static let dbMinGapMs: Int64 = 150
+    public static let axDirectTimeoutMs: Int64 = 1200
+    public static let dbDirectTimeoutMs: Int64 = 2500
+    public static let dbQuietMs: Int64 = 1500
     public static let unknownTimeoutMs: Int64 = 2500
-    public static let maxRetries = 2
 
     public enum Detent: Equatable, Sendable {
-        /// The model has fewer than two levels (or the turn had no direction).
         case unsupported
         /// Already at the first/last level: the turn changes nothing.
         case atEdge
-        /// The current level is unknown: it must be read from Cursor first; the turn is remembered.
+        /// The current level is unknown: it must be read first; the turn is remembered.
         case needsReading
-        /// The target moved to this level.
         case moved(Int)
     }
 
     public enum Observation: Equatable, Sendable {
-        /// Not trusted now (presses in flight, settling, knob still turning, or no reading).
-        case ignored
+        case unreadable
         case unchanged
-        /// Cursor changed on its own (or the first reading arrived): this level is now shown.
+        /// The first reading arrived, or Cursor changed on its own (by hand, late press, ...).
         case adopted(Int)
-        /// The reading matches what was sent.
-        case confirmed
-        /// Mismatch: a new burst will be planned toward the same target.
-        case retry
-        /// Retries exhausted: Cursor's level is adopted as the truth.
-        case gaveUp(Int)
+        /// An awaited press or direct selection had an effect.
+        case changed(from: Int, to: Int, latencyMs: Int64)
     }
 
-    public enum Tick: Equatable, Sendable { case none, verificationTimedOut, unknownGaveUp }
+    public enum Action: Equatable, Sendable {
+        case none
+        /// The level is unknown: read it now.
+        case read
+        /// Send ONE forward cycle, then call `pressSent` (or `pressFailed`).
+        case press
+        /// Try selecting this level directly, then call `directSent` or `directFailed`.
+        case direct(Int)
+        /// The run ended on the target.
+        case finished(level: Int, unverified: Bool)
+        /// Too many presses without reaching the target: this observed level is adopted.
+        case gaveUp(level: Int)
+    }
+
+    public enum Tick: Equatable, Sendable { case none, unknownGaveUp }
+
+    private enum Wait: Equatable, Sendable { case press, direct }
+    private struct Awaiting: Equatable, Sendable {
+        var kind: Wait
+        var baseline: Int
+        var at: Int64
+    }
 
     public private(set) var levels: Int
-    /// What Cursor is believed to hold: nil = unknown, `unset` = no stored value.
-    public private(set) var applied: Int?
+    /// The latest observed level: nil = unknown, `unset` = no stored value.
+    public private(set) var observed: Int?
+    public private(set) var source = ObservationSource.accessibility
     /// Where the knob wants to be; nil when idle.
     public private(set) var target: Int?
-    public private(set) var inFlight = 0
-    public private(set) var retries = 0
+    /// Presses sent in the current run (never counted as applied).
+    public private(set) var presses = 0
+    /// The caller may ask the controller for a direct selection (once per run).
+    public var directAllowed = false
+    private var directTried = false
+    private var awaiting: Awaiting?
     private var pendingSteps = 0
     private var lastDetentAt: Int64 = -1_000_000
-    private var settleUntil: Int64 = 0
-    private var verifyDeadline: Int64 = 0
-    private var awaiting = false
-    /// A delivery got no answer: `applied` is unknown until a stable reading says where Cursor is.
-    private var resyncing = false
-    /// Level before the bursts still waiting for verification (what a lagging database reports).
-    private var baseline: Int?
-    private var candidate: Int?
-    private var candidateSince: Int64 = 0
-    /// Why the last `observe` did not act (for the trace log); empty when it did.
-    public private(set) var lastNote = ""
+    private var lastPressAt: Int64 = -1_000_000
+    private var quietUntil: Int64 = 0
+    /// No readings exist (unknown model): presses move a local counter and nothing is verified.
+    private var openLoop = false
 
     public init(levels: Int = 0) { self.levels = max(0, levels) }
 
-    /// The level to show (ring, ⚡, menu): the target while turning, else what Cursor holds.
+    public var maxPresses: Int { 2 * levels }
+    /// Alias kept for the trace and the UI: what Cursor is believed to show.
+    public var applied: Int? { observed }
+    public var inFlight: Int { awaiting == nil ? 0 : 1 }
+    public var retries: Int { presses }
+    public var isLooping: Bool { target != nil }
+    public var isBusy: Bool { target != nil || awaiting != nil || pendingSteps != 0 }
+
+    /// The level to show (ring, ⚡, menu): the target while the loop runs, else what Cursor shows.
     public var shownIndex: Int? {
-        guard let i = target ?? applied, i >= 0 else { return nil }
+        guard let i = target ?? observed, i >= 0 else { return nil }
         return i
     }
 
-    public var isBusy: Bool { target != nil || inFlight > 0 || awaiting || resyncing || pendingSteps != 0 }
-
-    /// Forgets everything (another conversation or model parameter).
     public mutating func reset(levels: Int) { self = EffortController(levels: levels) }
 
     /// For models without a catalog entry: only a local counter is possible, starting unset.
-    public mutating func assumeUnset() { if applied == nil { applied = Self.unset } }
+    public mutating func assumeUnset() {
+        openLoop = true
+        if observed == nil { observed = Self.unset }
+    }
 
     /// One knob detent (`delta` > 0 raises, < 0 lowers).
     public mutating func detent(_ delta: Int, now: Int64) -> Detent {
         guard levels > 1 else { return .unsupported }
         guard delta != 0 else { return .atEdge }
         let sign = delta > 0 ? 1 : -1
-        guard let base = target ?? applied else {
+        guard let base = target ?? observed else {
             pendingSteps += sign
             lastDetentAt = now
             return .needsReading
         }
         let next = base + sign
         guard next >= 0, next < levels else { return .atEdge }
+        if target == nil { startRun() }
         target = next
-        retries = 0
         lastDetentAt = now
         return .moved(next)
     }
 
-    /// Forward presses to send now (0 = nothing to do or still coalescing). When positive, those
-    /// presses are in flight until `delivered` or `abandon` is called.
-    public mutating func plan(now: Int64) -> Int {
-        guard inFlight == 0, let t = target, let a = applied else { return 0 }
-        guard now - lastDetentAt >= Self.coalesceMs else { return 0 }
-        if retries > Self.maxRetries { abandon(); return 0 }   // bursts keep failing: stop pressing
-        let needed = forwardDistance(from: a, to: t)
-        if needed == 0 {
-            if !awaiting { target = nil }
-            return 0
-        }
-        inFlight = needed
-        return needed
-    }
-
-    /// The planned burst was delivered; `succeeded` presses actually landed (partial acks count).
-    public mutating func delivered(succeeded: Int, now: Int64) {
-        let sent = inFlight
-        inFlight = 0
-        guard sent > 0 else { return }
-        let ok = min(max(0, succeeded), sent)
-        if ok == 0 { retries += 1 }
-        if !awaiting { baseline = applied }
-        if ok > 0, let a = applied { applied = advance(a, by: ok) }
-        awaiting = true
-        candidate = nil
-        settleUntil = now + Self.settleMs
-        verifyDeadline = now + Self.verifyTimeoutMs
-    }
-
-    /// The planned burst got no answer (timeout): the presses may or may not have run, so the burst
-    /// is never replayed. `applied` becomes unknown and is re-read (stable reading) before anything
-    /// else is planned; the knob's `target` is kept.
-    public mutating func deliveryUnknown(now: Int64) {
-        guard inFlight > 0 else { return }
-        inFlight = 0
-        retries += 1
-        applied = nil
-        awaiting = false
-        resyncing = true
-        baseline = nil
-        candidate = nil
-        settleUntil = now + Self.settleMs + Self.staleStableMs
-        verifyDeadline = now + Self.verifyTimeoutMs
-    }
-
-    /// The planned burst could not be sent at all: the tracker does not move.
-    public mutating func abandon() {
-        inFlight = 0
-        target = nil
-        pendingSteps = 0
-        retries = 0
-    }
-
-    /// True when a database reading would be useful (and trusted) right now.
-    public func wantsReading(now: Int64) -> Bool {
-        guard inFlight == 0 else { return false }
-        if awaiting || resyncing { return now >= settleUntil }
-        return applied == nil && pendingSteps != 0
+    private mutating func startRun() {
+        presses = 0
+        directTried = false
     }
 
     /// A reading of Cursor's level: nil = unreadable, `unset` = readable but no stored value.
-    /// `takenAt` is when the database was sampled (defaults to `now`): a sample taken before the
-    /// settle window ended says nothing about the burst, even if it is handled later.
-    public mutating func observe(_ reading: Int?, now: Int64, takenAt: Int64? = nil) -> Observation {
-        lastNote = ""
-        guard let r = reading, r >= Self.unset, r < levels else { lastNote = "unreadable"; return .ignored }
-        guard inFlight == 0 else { lastNote = "presses in flight"; return .ignored }
-        guard now - lastDetentAt >= Self.coalesceMs else { lastNote = "knob still turning"; return .ignored }
-        let sampled = takenAt ?? now
-        if resyncing {
-            guard sampled >= settleUntil else { lastNote = "resync: sampled before settle ends"; return .ignored }
-            guard isStable(r, now: now, needed: Self.stableMs) else { return .ignored }
-            return resync(to: r)
+    @discardableResult
+    public mutating func observe(_ level: Int?, now: Int64, source: ObservationSource = .accessibility) -> Observation {
+        guard let r = level, r >= Self.unset, r < levels else { return .unreadable }
+        if source == .database, target == nil, awaiting == nil, now < quietUntil { return .unchanged }
+        self.source = source
+        let previous = observed
+        observed = r
+        if let w = awaiting {
+            guard r != w.baseline else { return .unchanged }
+            awaiting = nil
+            return .changed(from: w.baseline, to: r, latencyMs: now - w.at)
         }
-        if awaiting {
-            guard sampled >= settleUntil else { lastNote = "settling: sampled before settle ends"; return .ignored }
-            return verify(r, now: now)
-        }
-        if let t = target, t != applied { lastNote = "burst still planned"; return .ignored }
-        if applied == nil {
-            applied = r
+        if previous == nil {
             let steps = pendingSteps
             pendingSteps = 0
             if steps != 0 {
                 let next = r < 0 ? (steps > 0 ? 0 : r) : min(max(r + steps, 0), levels - 1)
-                if next != r { target = next; retries = 0 }
+                if next != r { startRun(); target = next }
             }
             return .adopted(r)
         }
-        if r != applied { applied = r; return .adopted(r) }
-        return .unchanged
+        return previous == r ? .unchanged : .adopted(r)
     }
 
-    /// True once `r` was read unchanged for `needed` ms (the first sighting starts the count).
-    private mutating func isStable(_ r: Int, now: Int64, needed: Int64) -> Bool {
-        if candidate != r {
-            candidate = r
-            candidateSince = now
-            lastNote = "mismatch: first sighting, waiting for a stable reading"
-            return false
+    /// What to do now. Call it only when no direct attempt is running.
+    public mutating func next(now: Int64) -> Action {
+        guard let t = target else { return .none }
+        guard now - lastDetentAt >= Self.coalesceMs else { return .none }
+        guard let current = observed else { return .read }
+        if let w = awaiting {
+            guard now - w.at >= timeout(for: w.kind) else { return .none }
+            awaiting = nil
+            if w.kind == .direct, source == .database {
+                // Nothing to verify with: trust a delivered direct selection.
+                observed = t
+                return finish(level: t, unverified: true, now: now)
+            }
         }
-        guard now - candidateSince >= needed else {
-            lastNote = "mismatch: stable for \(now - candidateSince) ms of \(needed)"
-            return false
+        if current == t { return finish(level: current, unverified: false, now: now) }
+        if directAllowed, !directTried { return .direct(t) }
+        if presses >= maxPresses {
+            endRun(now: now)
+            return .gaveUp(level: current)
         }
-        return true
+        if source == .database, now - lastPressAt < Self.dbMinGapMs { return .none }
+        return .press
     }
 
-    private mutating func resync(to r: Int) -> Observation {
-        resyncing = false
-        candidate = nil
-        applied = r
-        if target == r { target = nil; retries = 0; return .confirmed }
-        if target != nil, retries > Self.maxRetries { target = nil; retries = 0; return .gaveUp(r) }
-        return .adopted(r)
+    private func timeout(for kind: Wait) -> Int64 {
+        switch (kind, source) {
+        case (.press, .accessibility): return Self.axChangeTimeoutMs
+        case (.press, .database): return Self.dbChangeTimeoutMs
+        case (.direct, .accessibility): return Self.axDirectTimeoutMs
+        case (.direct, .database): return Self.dbDirectTimeoutMs
+        }
     }
 
-    private mutating func verify(_ r: Int, now: Int64) -> Observation {
-        if r == applied {
-            finishVerification()
-            if target == applied { target = nil; retries = 0 }
-            return .confirmed
-        }
-        let needed = r == baseline ? Self.staleStableMs : Self.stableMs
-        guard isStable(r, now: now, needed: needed) else { return .ignored }
-        finishVerification()
-        applied = r
-        if target == r { target = nil; retries = 0; return .confirmed }
-        if target != nil, retries < Self.maxRetries { retries += 1; return .retry }
+    private mutating func finish(level: Int, unverified: Bool, now: Int64) -> Action {
+        endRun(now: now)
+        return .finished(level: level, unverified: unverified)
+    }
+
+    private mutating func endRun(now: Int64) {
         target = nil
-        retries = 0
-        return .gaveUp(r)
+        presses = 0
+        directTried = false
+        awaiting = nil
+        quietUntil = now + Self.dbQuietMs
     }
 
-    private mutating func finishVerification() {
-        awaiting = false
-        baseline = nil
-        candidate = nil
+    /// One forward cycle was sent: wait until the observed level changes.
+    public mutating func pressSent(now: Int64) {
+        presses += 1
+        lastPressAt = now
+        guard let current = observed else { return }
+        if openLoop {
+            observed = advance(current)
+            return
+        }
+        awaiting = Awaiting(kind: .press, baseline: current, at: now)
     }
 
-    /// Time-based housekeeping: gives up waiting for a reading that never comes.
+    /// The press could not be sent at all; it still counts against the budget.
+    public mutating func pressFailed() {
+        presses += 1
+        awaiting = nil
+    }
+
+    /// A direct selection was delivered: wait until the observed level changes.
+    public mutating func directSent(now: Int64) {
+        directTried = true
+        guard let current = observed else { return }
+        awaiting = Awaiting(kind: .direct, baseline: current, at: now)
+    }
+
+    /// Every direct route failed: continue with presses.
+    public mutating func directFailed() {
+        directTried = true
+        awaiting = nil
+    }
+
+    /// The presses could not be sent: the run is dropped and the observed level stays.
+    public mutating func abandon() {
+        target = nil
+        awaiting = nil
+        pendingSteps = 0
+        presses = 0
+        directTried = false
+    }
+
+    /// Time-based housekeeping: gives up waiting for a first reading that never comes.
     public mutating func tick(now: Int64) -> Tick {
-        if awaiting, inFlight == 0, now >= verifyDeadline {
-            finishVerification()
-            if target == applied { target = nil }
-            return .verificationTimedOut
-        }
-        if resyncing, inFlight == 0, now >= verifyDeadline {
-            resyncing = false
-            candidate = nil
-            target = nil
-            return .verificationTimedOut
-        }
-        if applied == nil, pendingSteps != 0, now - lastDetentAt >= Self.unknownTimeoutMs {
+        if observed == nil, pendingSteps != 0, now - lastDetentAt >= Self.unknownTimeoutMs {
             pendingSteps = 0
             return .unknownGaveUp
         }
         return .none
     }
 
-    // MARK: - Cursor's cycle arithmetic
-
-    /// Forward presses from `a` to `t` (Cursor wraps; from `unset` the first press lands on level 0).
-    func forwardDistance(from a: Int, to t: Int) -> Int {
-        guard levels > 0 else { return 0 }
-        return a < 0 ? t + 1 : (t - a + levels) % levels
-    }
-
-    func advance(_ a: Int, by presses: Int) -> Int {
-        guard levels > 0 else { return a }
-        return a < 0 ? (presses - 1) % levels : (a + presses) % levels
+    /// Cursor's cycle: forward, wrapping; from `unset` the first press lands on level 0.
+    func advance(_ level: Int) -> Int {
+        guard levels > 0 else { return level }
+        return level < 0 ? 0 : (level + 1) % levels
     }
 }

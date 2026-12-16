@@ -49,6 +49,14 @@ public enum EffortTraceEvent: Equatable, Sendable {
     /// The ring was flashed with this colour.
     case ring(rgb: UInt32, reason: String)
     case note(String)
+    /// What was observed and from where ("ax" or "db"); `detail` has the raw text / what was found.
+    case observe(source: String, raw: Int?, detail: String)
+    /// One forward press (`number` of this run) was sent through `route`.
+    case press(number: Int, route: String)
+    /// The observed level changed after a press or a direct selection.
+    case changeSeen(from: Int, to: Int, latencyMs: Int64)
+    /// A stage of a direct selection (route chosen, AX node found, fallback reason, latency).
+    case direct(route: String, detail: String)
 }
 
 public enum EffortTrace {
@@ -93,6 +101,15 @@ public enum EffortTrace {
             return ("RING", "color=#\(hex6(rgb)) \(reason)")
         case .note(let text):
             return ("NOTE", text)
+        case .observe(let source, let raw, let detail):
+            let suffix = detail.isEmpty ? "" : " (\(detail))"
+            return ("OBSERVE", "source=\(source) value=\(state.describe(raw))\(suffix)")
+        case .press(let number, let route):
+            return ("PRESS", "#\(number) via \(route) from=\(state.describe(state.applied)) to=\(state.describe(state.target))")
+        case .changeSeen(let from, let to, let latencyMs):
+            return ("CHANGED", "\(state.describe(from)) -> \(state.describe(to)) latency=\(latencyMs)ms")
+        case .direct(let route, let detail):
+            return ("DIRECT", "\(route) \(detail)")
         }
     }
 
@@ -162,6 +179,9 @@ public enum EffortDiagnosticsStrings {
     public static let copyLogMenu = "Copiar log do esforço"
     public static let logCopied = "Log do esforço copiado para a área de transferência"
     public static let logEmpty = "O log do esforço ainda está vazio"
+    public static let sourceNone = "Esforço: ainda sem leitura"
+    public static let sourceAX = "Esforço lido da tela do Cursor (Acessibilidade)"
+    public static let sourceDB = "Esforço lido do banco (baixa confiança): botão do modelo não achado"
 }
 
 extension EffortTracker {
@@ -169,7 +189,7 @@ extension EffortTracker {
     public var traceState: EffortTraceState {
         let names: [String]
         if case .known(let parameter) = support { names = parameter.values } else { names = [] }
-        return EffortTraceState(levelNames: names, applied: controller.applied, target: controller.target,
-                                inFlight: controller.inFlight, retries: controller.retries)
+        return EffortTraceState(levelNames: names, applied: controller.observed, target: controller.target,
+                                inFlight: controller.inFlight, retries: controller.presses)
     }
 }

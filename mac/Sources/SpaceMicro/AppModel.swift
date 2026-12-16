@@ -50,12 +50,25 @@ final class AppModel: ObservableObject {
     private var modeRefreshToken = 0
     private enum PacedKey { case mode }
     private var pacedKeys = PacedQueue<PacedKey>(minGapMs: 100)
-    /// Keystroke fallback for effort (no bridge extension, or one without `cycleN`).
-    private enum EffortKeystroke { case cycle }
-    private var effortKeys = PacedQueue<EffortKeystroke>(minGapMs: 55)
-    private var keystrokeBurst: (planned: Int, sent: Int)?
+    /// Every Accessibility call of the effort path runs here, never on the main thread.
+    private let axQueue = DispatchQueue(label: "space-micro.effort-ax", qos: .userInteractive)
+    private var axReadInFlight = false
+    private var lastAXReadAt: Int64 = 0
+    /// Last time the composer's model button gave a level (AX is the truth while fresh).
+    private var lastAXLevelAt: Int64 = -1_000_000
+    private var lastAXTraceKey = ""
+    private var directBusy = false
+    /// The bridge said `setModelParams` is not for this window (Agents window): do not ask again.
+    private var setParamsRefused = false
+    /// Parameters of the current model as the database last reported them (for `setModelParams`).
+    private var lastParameters: [String: String] = [:]
+    @Published private(set) var effortSourceText = EffortDiagnosticsStrings.sourceNone
+    private static let axFreshMs: Int64 = 1500
+    private static let axLoopPollMs: Int64 = 50
+    private static let axIdlePollMs: Int64 = 500
     private static let effortCommands = ["glass.cycleModelParameter", "composer.cycleModelParameter"]
     private static let effortReadEveryMs: Int64 = 250
+    private static let pressTimeoutSeconds = 1.8
     private var modeGuard = OptimisticValue<String>()
     private var effort = EffortTracker()
     private var bindingSlot: Int?
@@ -270,6 +283,14 @@ final class AppModel: ObservableObject {
     var effortLevel: (index: Int?, count: Int?) { (effort.levelIndex, effort.levelCount) }
     var effortRGB: UInt32? {
         effort.currentValue.flatMap { config.ringColors.effort($0, model: catalogModelID) } ?? effort.rgb
+    }
+    /// Configured colour of every level of the model's effort (index = level), for the status strip.
+    var effortLevelColors: [UInt32] {
+        guard case .known(let parameter) = effort.support else { return [] }
+        let count = parameter.values.count
+        return parameter.values.enumerated().map { i, value in
+            config.ringColors.effort(value, model: catalogModelID) ?? EffortRamp.color(index: i, count: count)
+        }
     }
     private var catalogModelID: String? { modelCatalog.model(matching: currentModelID)?.id }
 
@@ -760,6 +781,8 @@ final class AppModel: ObservableObject {
             case .unsupported: break
             }
         }
+        effort.controller.directAllowed = config.effortDirectSelect
+        lastAXReadAt = 0   // look at Cursor's label right away
         if needsReading { syncWithCursor(now: t, force: true) }
         effortChanged(flash: moved)
     }
@@ -773,88 +796,133 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Plans and sends effort presses, and asks for a database reading when one is due.
+    /// Drives the step-and-observe loop: reads Cursor's label, then decides (direct selection, one
+    /// press, finish) from what it sees. Nothing is ever counted as applied without an observed change.
     private func effortTick(now t: Int64) {
-        switch effort.controller.tick(now: t) {
-        case .verificationTimedOut:
-            trace(.verification("timed out without a trusted reading"))
-            effortChanged(flash: false)
-        case .unknownGaveUp:
+        if effort.controller.tick(now: t) == .unknownGaveUp {
             trace(.verification("gave up: level unknown and unreadable"))
             note("Não consegui ler o esforço do Cursor")
             beep(400, 60)
             effortChanged(flash: false)
+        }
+        requestAXRead(now: t)
+        guard !directBusy else { return }
+        switch effort.controller.next(now: t) {
         case .none:
             break
-        }
-        if effortKeys.pop(now: t) != nil, !sendEffortKeystroke() {
-            effortKeys.clear()
-            if (keystrokeBurst?.sent ?? 0) == 0 {
-                keystrokeBurst = nil
-                abandonEffort("Cursor fora de foco: esforço não enviado")
-            }
-        }
-        if let burst = keystrokeBurst, effortKeys.isEmpty {
-            keystrokeBurst = nil
-            effort.controller.delivered(succeeded: burst.sent, now: t)
-            trace(.ack(done: burst.sent, planned: burst.planned, command: "keystroke", error: nil, latencyMs: nil))
-        }
-        let presses = effort.controller.plan(now: t)
-        if presses > 0 {
-            trace(.planned(presses: presses))
-            sendEffort(presses)
-        }
-        if effort.controller.wantsReading(now: t), t - lastLiveSyncAt >= Self.effortReadEveryMs {
-            syncWithCursor(now: t, force: true)
+        case .read:
+            if t - lastLiveSyncAt >= Self.effortReadEveryMs { syncWithCursor(now: t, force: true) }
+        case .press:
+            sendPress(now: t)
+        case .direct(let level):
+            attemptDirect(level: level)
+        case .finished(let level, let unverified):
+            trace(.verification("finished on observed \(level)\(unverified ? " (direct selection, unverified: no readable label)" : "")"))
+            effortChanged(flash: false)
+        case .gaveUp(let level):
+            trace(.verification("gave up after \(effort.controller.maxPresses) presses: adopting observed \(level)"))
+            note("Esforço: não consegui chegar ao nível pedido")
+            beep(400, 60)
+            effortChanged(flash: true)   // snap the UI to what Cursor really shows
         }
     }
 
-    /// Sends `presses` forward cycles. Through the bridge they run back to back inside Cursor and
-    /// are acknowledged with the number that landed; the keystroke fallback is paced.
-    private func sendEffort(_ presses: Int) {
-        guard drivesCursor else { abandonEffort("Esforço só existe no Cursor"); return }
-        guard bridge.supportsCycleN else {
-            trace(.fallback("extension without cycleN: keystrokes"))
-            startKeystrokeBurst(presses)
+    // MARK: Effort: observing (Accessibility first, database as the low-confidence fallback)
+
+    /// Reads the composer's model button on the AX queue (the main thread never waits for it).
+    private func requestAXRead(now t: Int64) {
+        guard !axReadInFlight, drivesCursor, AXIsProcessTrusted(),
+              case .known(let parameter) = effort.support,
+              let modelName = modelCatalog.model(matching: currentModelID)?.displayName else { return }
+        let every = effort.controller.isLooping ? Self.axLoopPollMs : Self.axIdlePollMs
+        guard t - lastAXReadAt >= every else { return }
+        lastAXReadAt = t
+        axReadInFlight = true
+        let ax = self.ax
+        axQueue.async { [weak self] in
+            let accepts: (String) -> Bool = { EffortLabel.level(in: $0, modelName: modelName, parameter: parameter) != nil }
+            let reading = ax.locateModelButton(modelName: modelName, accepts: accepts).reading
+            let level = reading.text.flatMap { EffortLabel.level(in: $0, modelName: modelName, parameter: parameter) }
+            DispatchQueue.main.async { self?.axRead(reading, level: level) }
+        }
+    }
+
+    private func axRead(_ reading: CursorAX.ModelButtonReading, level: Int?) {
+        axReadInFlight = false
+        guard case .known = effort.support else { return }
+        let t = now()
+        let detail = "role=\(reading.role) text='\(reading.text ?? "")' windows=\(reading.windows) candidates=\(reading.candidates)"
+        guard let level else {
+            let key = "none:\(reading.found):\(reading.text ?? "")"
+            if key != lastAXTraceKey || effort.controller.isLooping {
+                lastAXTraceKey = key
+                trace(.observe(source: "ax", raw: nil, detail: reading.found ? "no level in the label; \(detail)" : "model button not found; \(detail)"))
+            }
+            if t - lastAXLevelAt >= Self.axFreshMs { setEffortSource(.database) }
             return
         }
-        trace(.route("bridge cycleN", presses: presses))
-        bridge.cycle(commands: Self.effortCommands, count: presses) { [weak self] reply in
-            guard let self else { return }
-            self.trace(.ack(done: reply.done, planned: presses, command: reply.command, error: reply.error,
-                            latencyMs: reply.latencyMs))
-            if reply.timedOut {
-                // The cycles may have run (or still run): never replay them. Re-read where Cursor is.
-                self.trace(.fallback("timeout: delivery unknown, re-reading the level before planning again"))
-                self.effort.controller.deliveryUnknown(now: self.now())
-                self.effortChanged(flash: false)
-                return
-            }
-            // Not delivered at all (command missing, bridge gone): try the keys.
-            if reply.done == 0, reply.error != nil {
-                self.trace(.fallback("bridge delivered nothing (\(reply.error ?? "?")): keystrokes"))
-                self.startKeystrokeBurst(presses)
-                return
-            }
-            self.effort.controller.delivered(succeeded: reply.done, now: self.now())
-            self.effortChanged(flash: false)
+        lastAXLevelAt = t
+        setEffortSource(.accessibility)
+        let before = effort.levelIndex
+        let observation = effort.controller.observe(level, now: t, source: .accessibility)
+        let key = "level:\(level)"
+        if effort.controller.isBusy || key != lastAXTraceKey {
+            lastAXTraceKey = key
+            trace(.observe(source: "ax", raw: level, detail: "\(Self.traceName(of: observation)); \(detail)"))
+        }
+        handle(observation, before: before)
+    }
+
+    private func handle(_ observation: EffortController.Observation, before: Int?) {
+        switch observation {
+        case .unreadable, .unchanged:
+            break
+        case .adopted:
+            effortChanged(flash: before != nil && effort.levelIndex != before && !effort.controller.isLooping)
+        case .changed(let from, let to, let latency):
+            trace(.changeSeen(from: from, to: to, latencyMs: latency))
+            effortChanged(flash: false)
         }
     }
 
-    private func startKeystrokeBurst(_ presses: Int) {
+    private func setEffortSource(_ source: ObservationSource) {
+        let text = source == .accessibility ? EffortDiagnosticsStrings.sourceAX : EffortDiagnosticsStrings.sourceDB
+        if effortSourceText != text { effortSourceText = text }
+    }
+
+    // MARK: Effort: acting
+
+    /// ONE forward cycle. The loop waits for the observed level to change before it decides again,
+    /// so a lost or doubled press can never leave the app offset.
+    private func sendPress(now t: Int64) {
+        guard drivesCursor else { abandonEffort("Esforço só existe no Cursor"); return }
+        effort.controller.pressSent(now: t)
+        let number = effort.controller.presses
+        guard bridge.supportsCycleN else {
+            trace(.press(number: number, route: "keystroke (extension without cycleN)"))
+            keystrokePress()
+            return
+        }
+        trace(.press(number: number, route: "bridge cycleN"))
+        bridge.cycle(commands: Self.effortCommands, count: 1, timeout: Self.pressTimeoutSeconds) { [weak self] reply in
+            guard let self else { return }
+            self.trace(.ack(done: reply.done, planned: 1, command: reply.command, error: reply.error, latencyMs: reply.latencyMs))
+            if reply.timedOut {
+                self.trace(.fallback("no answer: waiting for the label to change (never replayed)"))
+                return
+            }
+            if reply.done == 0, reply.error != nil {
+                self.trace(.fallback("bridge delivered nothing (\(reply.error ?? "?")): keystroke"))
+                self.keystrokePress()
+            }
+        }
+    }
+
+    private func keystrokePress() {
         guard canAct, canSendKeys else {
             abandonEffort("Cursor fora de foco: esforço não enviado")
             return
         }
-        trace(.route("keystroke", presses: presses))
-        keystrokeBurst = (presses, 0)
-        for _ in 0..<presses { effortKeys.push(.cycle) }
-    }
-
-    /// Sends one cycle key. Returns false when it could not be sent (the rest of the burst is dropped).
-    private func sendEffortKeystroke() -> Bool {
-        guard canAct, canSendKeys else { return false }
-        keystrokeBurst?.sent += 1
         if drivesCursor, bridge.extensionConnected {
             bridge.executeFirst(commands: Self.effortCommands) { [weak self] ok, error in
                 guard let self, !ok else { return }
@@ -869,7 +937,79 @@ final class AppModel: ObservableObject {
         } else {
             run(config.cycleParameter)
         }
-        return true
+    }
+
+    // MARK: Effort: direct selection (primary), step-and-observe is the fallback
+
+    private func attemptDirect(level: Int) {
+        guard case .known(let parameter) = effort.support, parameter.values.indices.contains(level),
+              let modelID = currentModelID, let modelName = modelCatalog.model(matching: modelID)?.displayName else {
+            trace(.direct(route: "none", detail: "model or parameter unknown: stepping"))
+            effort.controller.directFailed()
+            return
+        }
+        let routes = EffortRoutePlan.routes(
+            directEnabled: config.effortDirectSelect, bridgeSupportsSetParams: bridge.supportsSetModelParams,
+            setParamsRefused: setParamsRefused, hasSelectedChat: snapshot.selectedAgent != nil, axReachable: ax.isReachable)
+        trace(.direct(route: "plan", detail: "routes=\(routes.map(\.rawValue)) target=\(level)(\(parameter.values[level])) enabled=\(config.effortDirectSelect)"))
+        directBusy = true
+        runDirect(routes, level: level, parameter: parameter, modelID: modelID, modelName: modelName)
+    }
+
+    private func runDirect(_ routes: [EffortRoute], level: Int, parameter: EffortParameter, modelID: String, modelName: String) {
+        guard let route = routes.first, route != .step else {
+            directBusy = false
+            trace(.direct(route: "step", detail: "no direct route worked: one press at a time"))
+            effort.controller.directFailed()
+            return
+        }
+        let rest = Array(routes.dropFirst())
+        let started = now()
+        switch route {
+        case .setParams:
+            let params = ModelParams.list(current: lastParameters, effortID: parameter.id, value: parameter.values[level])
+            trace(.direct(route: "setParams", detail: "model=\(modelID) params=\(params)"))
+            bridge.setModelParams(modelID: modelID, params: params) { [weak self] handled, ok, error in
+                guard let self else { return }
+                let latency = self.now() - started
+                if !handled {
+                    self.setParamsRefused = true
+                    self.trace(.direct(route: "setParams", detail: "refused (Agents window), \(latency) ms"))
+                    self.runDirect(rest, level: level, parameter: parameter, modelID: modelID, modelName: modelName)
+                } else if ok {
+                    self.directDelivered(route: "setParams", latency: latency)
+                } else {
+                    self.trace(.direct(route: "setParams", detail: "failed (\(error ?? "?")), \(latency) ms"))
+                    self.runDirect(rest, level: level, parameter: parameter, modelID: modelID, modelName: modelName)
+                }
+            }
+        case .axPicker:
+            trace(.direct(route: "axPicker", detail: "opening the model picker of '\(modelName)'"))
+            let ax = self.ax
+            axQueue.async { [weak self] in
+                let accepts: (String) -> Bool = { EffortLabel.level(in: $0, modelName: modelName, parameter: parameter) != nil }
+                let outcome = ax.selectEffort(modelName: modelName, parameter: parameter, index: level, accepts: accepts)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    for step in outcome.steps { self.trace(.direct(route: "axPicker", detail: step)) }
+                    if outcome.ok {
+                        self.directDelivered(route: "axPicker", latency: self.now() - started)
+                    } else {
+                        self.runDirect(rest, level: level, parameter: parameter, modelID: modelID, modelName: modelName)
+                    }
+                }
+            }
+        case .step:
+            break
+        }
+    }
+
+    /// A direct route reported success: now confirm it by watching the label (a mismatch falls to presses).
+    private func directDelivered(route: String, latency: Int64) {
+        directBusy = false
+        trace(.direct(route: route, detail: "delivered in \(latency) ms: waiting for the label to confirm"))
+        effort.controller.directSent(now: now())
+        lastAXReadAt = 0
     }
 
     /// Presses that were not sent never move the tracker.
@@ -908,6 +1048,7 @@ final class AppModel: ObservableObject {
     private func setCurrentModel(_ id: String) {
         guard id != currentModelID else { return }
         currentModelID = id
+        ax.invalidateModelButton()
         refreshEffortSupport()
     }
 
@@ -1082,42 +1223,32 @@ final class AppModel: ObservableObject {
         return parameter.index(of: value)
     }
 
-    /// A database reading: the controller trusts it only when no press is in flight or settling.
+    /// A database reading: low-confidence. It is only used while the composer's label cannot be read.
     private func adopt(parameters: [String: String], modelID: String?, sampledAt: Int64) {
         guard case .known = effort.support else { return }
+        if !parameters.isEmpty, modelCatalog.model(matching: modelID)?.id == modelCatalog.model(matching: currentModelID)?.id {
+            lastParameters = parameters
+        }
+        let t = now()
+        guard t - lastAXLevelAt >= Self.axFreshMs else { return }   // the label is fresh: it is the truth
+        setEffortSource(.database)
         let before = effort.levelIndex
         let reading = effortReading(parameters: parameters, modelID: modelID)
-        let observation = effort.controller.observe(reading, now: now(), takenAt: sampledAt)
-        // Idle readings (nothing pending) are not logged: they would drown the log twice a second.
-        let verdict = Self.traceName(of: observation)
-        if effort.controller.isBusy || (observation != .ignored && observation != .unchanged) {
-            trace(.reading(raw: reading, verdict: verdict, note: effort.controller.lastNote))
+        let observation = effort.controller.observe(reading, now: t, source: .database)
+        let key = "db:\(reading.map(String.init) ?? "nil")"
+        if effort.controller.isBusy || key != lastAXTraceKey {
+            lastAXTraceKey = key
+            trace(.observe(source: "db", raw: reading, detail: "low confidence; \(Self.traceName(of: observation))"))
         }
-        switch observation {
-        case .ignored, .unchanged:
-            break
-        case .adopted:
-            effortChanged(flash: before != nil && effort.levelIndex != before)
-        case .gaveUp:
-            trace(.verification("gave up: Cursor's level adopted as the truth"))
-            effortChanged(flash: true)   // verification landed on another level than the knob's
-        case .confirmed:
-            trace(.verification("confirmed"))
-            effortChanged(flash: false)
-        case .retry:
-            trace(.verification("mismatch kept stable: planning another burst"))
-            effortChanged(flash: false)
-        }
+        handle(observation, before: before)
     }
 
     private static func traceName(of observation: EffortController.Observation) -> String {
         switch observation {
-        case .ignored: return "ignored"
+        case .unreadable: return "unreadable"
         case .unchanged: return "unchanged"
         case .adopted(let level): return "adopted=\(level)"
-        case .confirmed: return "confirmed"
-        case .retry: return "retry"
-        case .gaveUp(let level): return "gave-up-adopted=\(level)"
+        case .changed(let from, let to, let latency): return "changed \(from)->\(to) in \(latency) ms"
         }
     }
 
@@ -1139,8 +1270,10 @@ final class AppModel: ObservableObject {
         trace(.note("conversation changed: effort state forgotten"))
         modeGuard.reset()
         effort.forgetLevel()
-        effortKeys.clear()
-        keystrokeBurst = nil
+        ax.invalidateModelButton()
+        directBusy = false
+        setParamsRefused = false
+        lastParameters = [:]
         currentMode = nil
         effortChanged(flash: false)
         lightsDirty = true

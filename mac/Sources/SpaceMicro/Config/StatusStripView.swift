@@ -49,11 +49,11 @@ struct StatusStripView: View {
 
     private var effort: some View {
         HStack(spacing: 3) {
-            ForEach(0..<EffortMeter.pillCount, id: \.self) { n in
+            ForEach(0..<status.effortPillCount, id: \.self) { n in
                 Capsule().frame(width: 16, height: 7)
-                    .foregroundStyle(n < status.litEffortPills ? PlasterTheme.color(EffortMeter.pillRGB(n)) : PlasterTheme.line)
+                    .foregroundStyle(n < status.litEffortPills ? PlasterTheme.color(status.effortPillRGB(n)) : PlasterTheme.line)
             }
         }
-        .accessibilityLabel("\(status.litEffortPills) de \(EffortMeter.pillCount)")
+        .accessibilityLabel("\(status.litEffortPills) de \(status.effortPillCount)")
     }
 }
