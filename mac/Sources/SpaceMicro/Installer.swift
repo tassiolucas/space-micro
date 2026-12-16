@@ -98,9 +98,10 @@ enum ExtensionInstaller {
     /// `cli` is the resolved IDE's command line tool (a renamed Cursor build has its own); Cursor's by default.
     static func install(cli: String? = nil, completion: @escaping (Bool, String) -> Void) {
         guard let vsix = vsixURL() else { completion(false, "VSIX não encontrado no app (rode scripts/build-app.sh)"); return }
-        let tool = [cli, Paths.cursorCLI].compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0) }
-        guard let tool else {
-            completion(false, "CLI da IDE não encontrado em \(cli ?? Paths.cursorCLI)"); return
+        // Only the resolved IDE's own tool: falling back to Cursor's would install into another app.
+        let tool = cli ?? Paths.cursorCLI
+        guard FileManager.default.isExecutableFile(atPath: tool) else {
+            completion(false, "CLI da IDE não encontrado em \(tool)"); return
         }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: tool)
