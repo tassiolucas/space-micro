@@ -69,6 +69,9 @@ final class AppModel: ObservableObject {
     private var pendingAction: (name: String, at: Int64)?
     private var lastAXTraceKey = ""
     private var directBusy = false
+    /// Bumped whenever a direct selection in flight stops being about the current agent/model: its late
+    /// answer is then ignored instead of acting on (or fixing a target for) something else.
+    private var directGeneration = 0
     /// The bridge said `setModelParams` is not for this window kind (Agents window): do not ask again
     /// until the window kind changes.
     private var setParamsRefused = false
@@ -1002,6 +1005,11 @@ final class AppModel: ObservableObject {
     private func trackLiveSource(now t: Int64) {
         let text = EffortDiagnosticsStrings.source(mirror.source(now: t))
         if liveSourceText != text { liveSourceText = text }
+        if !mirror.isBarFresh(now: t) {
+            // The agent changed and no bar reading replaced the previous agent's values: drop them.
+            let dropped = mirror.expireStale(now: t)
+            if !dropped.isEmpty { applyMirror(dropped, fromBar: false, now: t) }
+        }
         if !mirror.isBarFresh(now: t), mirror.lastBarAt >= 0, effort.controller.source == .accessibility {
             effort.controller.degradeToDatabase()
             trace(.note("composer bar not read for \(LiveMirror.barFreshMs) ms: the database is the (low confidence) source; presses are never driven by it"))
@@ -1039,13 +1047,19 @@ final class AppModel: ObservableObject {
         lastAgentChangeAt = t
         trace(.agentChange(from: previous, to: id))
         effort.controller.abandon()   // a run toward the old agent's target must not continue
-        directBusy = false
+        cancelDirect()
         lastParameters = [:]
         lastSnapshotAt = 0            // titles and slots follow at once
         pendingAction = ("agent switch (\(source))", t)
         observer.requestRelocate("agent-change")
         effortChanged(flash: false)
         lightsDirty = true
+    }
+
+    /// Late answers of direct routes started before this call are dropped.
+    private func cancelDirect() {
+        directGeneration += 1
+        directBusy = false
     }
 
     private func updateFrontmost(now t: Int64) {
@@ -1128,10 +1142,11 @@ final class AppModel: ObservableObject {
         trace(.direct(route: "plan", detail: "routes=\(routes.map(\.rawValue)) target=\(level)(\(parameter.values[level])) enabled=\(config.effortDirectSelect)"
                       + " window=\(mirror.windowKind.rawValue) pickerDisabled=\(pickerHealth.disabled) frontLongEnough=\(cursorFrontLongEnough)"))
         directBusy = true
-        runDirect(routes, level: level, parameter: parameter, modelID: modelID)
+        runDirect(routes, level: level, parameter: parameter, modelID: modelID, generation: directGeneration)
     }
 
-    private func runDirect(_ routes: [EffortRoute], level: Int, parameter: EffortParameter, modelID: String) {
+    private func runDirect(_ routes: [EffortRoute], level: Int, parameter: EffortParameter, modelID: String, generation: Int) {
+        guard generation == directGeneration else { return }   // the agent or model changed meanwhile
         guard let route = routes.first, route != .step else {
             directBusy = false
             trace(.direct(route: "step", detail: "no direct route worked: one press at a time"))
@@ -1145,17 +1160,17 @@ final class AppModel: ObservableObject {
             let params = ModelParams.list(current: lastParameters, effortID: parameter.id, value: parameter.values[level])
             trace(.direct(route: "setParams", detail: "model=\(modelID) params=\(params)"))
             bridge.setModelParams(modelID: modelID, params: params) { [weak self] handled, ok, error in
-                guard let self else { return }
+                guard let self, generation == self.directGeneration else { return }
                 let latency = self.now() - started
                 if !handled {
                     self.setParamsRefused = true
                     self.trace(.direct(route: "setParams", detail: "refused (Agents window), \(latency) ms"))
-                    self.runDirect(rest, level: level, parameter: parameter, modelID: modelID)
+                    self.runDirect(rest, level: level, parameter: parameter, modelID: modelID, generation: generation)
                 } else if ok {
                     self.directDelivered(route: "setParams", level: level, latency: latency)
                 } else {
                     self.trace(.direct(route: "setParams", detail: "failed (\(error ?? "?")), \(latency) ms"))
-                    self.runDirect(rest, level: level, parameter: parameter, modelID: modelID)
+                    self.runDirect(rest, level: level, parameter: parameter, modelID: modelID, generation: generation)
                 }
             }
         case .axPicker:
@@ -1166,6 +1181,10 @@ final class AppModel: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     for step in outcome.steps { self.trace(.direct(route: "axPicker", detail: step)) }
+                    guard generation == self.directGeneration else {
+                        self.trace(.direct(route: "axPicker", detail: "answer dropped: the agent or model changed while it ran"))
+                        return
+                    }
                     if outcome.confirmed {
                         self.pickerHealth.recordSuccess()
                     } else if self.pickerHealth.recordFailure() {
@@ -1174,7 +1193,7 @@ final class AppModel: ObservableObject {
                     if outcome.ok {
                         self.directDelivered(route: "axPicker", level: level, latency: self.now() - started)
                     } else {
-                        self.runDirect(rest, level: level, parameter: parameter, modelID: modelID)
+                        self.runDirect(rest, level: level, parameter: parameter, modelID: modelID, generation: generation)
                     }
                 }
             }
@@ -1231,6 +1250,7 @@ final class AppModel: ObservableObject {
 
     private func setCurrentModel(_ id: String) {
         guard id != currentModelID else { return }
+        if effort.controller.isLooping, directBusy { cancelDirect() }
         currentModelID = id
         refreshEffortSupport()
     }

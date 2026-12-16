@@ -33,8 +33,9 @@ final class AXPickerRoute {
         func note(_ text: String) { out.steps.append("\(text) at \(elapsed()) ms") }
         func fail(_ reason: String) { out.failure = reason; note("FAILED: \(reason)") }
 
-        let context = observer.pickerContext()
+        // Locate first: the context holds the window the bar was found in (nil before the first locate).
         guard let button = observer.button() else { fail("model button not located"); return out }
+        let context = observer.pickerContext()
 
         let wasExpanded = AXKit.isExpanded(button) ?? false
         note("trigger expanded=\(wasExpanded)")

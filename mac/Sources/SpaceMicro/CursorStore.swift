@@ -74,6 +74,8 @@ final class CursorStore {
     private let fastLock = NSLock()
     private var fastDB: OpaquePointer?
     private var fastStatement: OpaquePointer?
+    /// Inode of the file the fast connection was opened on: a replaced database file gets a new connection.
+    private var fastInode: UInt64 = 0
 
     deinit { closeFastConnection() }
 
@@ -83,6 +85,7 @@ final class CursorStore {
     func selectedAgent() -> SelectedAgentRead {
         fastLock.lock()
         defer { fastLock.unlock() }
+        if fastDB != nil, Self.inode(of: path) != fastInode { closeFastConnection() }   // file replaced or gone
         if fastDB == nil { openFastConnection() }
         guard let statement = fastStatement else { return .unavailable }
         sqlite3_reset(statement)
@@ -109,6 +112,12 @@ final class CursorStore {
         sqlite3_bind_text(statement, 1, Self.selectedAgentKey, -1, transient)
         fastDB = db
         fastStatement = statement
+        fastInode = Self.inode(of: path)
+    }
+
+    private static func inode(of path: String) -> UInt64 {
+        var info = stat()
+        return stat(path, &info) == 0 ? UInt64(info.st_ino) : 0
     }
 
     private func closeFastConnection() {

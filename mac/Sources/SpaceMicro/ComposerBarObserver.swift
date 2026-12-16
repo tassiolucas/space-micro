@@ -33,7 +33,9 @@ final class ComposerBarObserver {
     /// The cached button died or nothing could be located.
     var onLost: ((String) -> Void)?
 
-    static let coalesceMs = 8.0
+    /// A burst of notifications (a streaming answer posts them continuously) reads at most ~40 times a second;
+    /// the first one after a quiet moment is read at once.
+    static let coalesceMs = 25.0
     static let activePollSeconds = 1.0 / 30.0
     static let idlePollEvery = 8                  // idle poll = every 8th active tick (~4 Hz)
     static let activeWindowMs: Int64 = 3000
@@ -81,6 +83,11 @@ final class ComposerBarObserver {
     private var lastLocateAt: Int64 = -1_000_000
     private var pendingRelocate: String?
     private var started = false
+    private var locateBackoff = RelocateBackoff()
+    private var modeDebouncer = ModeDebouncer()
+    private var lastEnsureAttemptAt: Int64 = -1_000_000
+    static let notRunningRetryMs: Int64 = 500
+    static let locateCapMs: Int64 = 8000
 
     init(bundleIDs: [String]) { sharedBundleIDs = bundleIDs }
 
@@ -196,7 +203,8 @@ final class ComposerBarObserver {
         guard ensureApp() != nil else { return }
         guard located != nil else {
             // Nothing located: look again, at most once per second while active, every 3 s otherwise.
-            if now - lastLocateAt >= (isActive() ? 1000 : 3000) { locate(reason: "watchdog-not-located") }
+            let base: Int64 = isActive() ? 1000 : 3000
+            if now - lastLocateAt >= locateBackoff.intervalMs(base: base, capMs: Self.locateCapMs) { locate(reason: "watchdog-not-located") }
             return
         }
         if let window = located?.window, let app = appElement {
@@ -257,7 +265,9 @@ final class ComposerBarObserver {
             raw.staticTexts = AXKit.staticTexts(loc.button, depth: 3)
         }
         raw.siblingTexts = siblingTexts(loc)
-        return ComposerBarParser.parse(raw, catalog: catalog)
+        var reading = ComposerBarParser.parse(raw, catalog: catalog)
+        reading.modeID = modeDebouncer.filter(reading.modeID)
+        return reading
     }
 
     /// Texts of the elements right before the model button, nearest first (the mode chip is one of them).
@@ -286,6 +296,10 @@ final class ComposerBarObserver {
     @discardableResult
     private func ensureApp() -> AXUIElement? {
         if let element = appElement, pid != 0, kill(pid, 0) == 0 { return element }
+        // Cursor is not running: look for it twice a second, not on every 30 Hz tick.
+        let attemptAt = Self.clockMs()
+        if appElement == nil, attemptAt - lastEnsureAttemptAt < Self.notRunningRetryMs { return nil }
+        lastEnsureAttemptAt = attemptAt
         guard AXIsProcessTrusted(), let app = findCursor() else {
             if appElement != nil { tearDown(reason: "cursor not running") }
             return nil
@@ -310,6 +324,8 @@ final class ComposerBarObserver {
         appElement = nil
         located = nil
         lastPublished = nil
+        modeDebouncer.reset()
+        locateBackoff.recordHit()
         pid = 0
         emit(.note("composer bar observer reset: \(reason)"))
     }
@@ -408,7 +424,13 @@ final class ComposerBarObserver {
             if fallbackHit == nil, let hit = bestFallback { fallbackHit = (hit.element, window) }
             if nodes >= Self.maxLocateNodes { break }
         }
-        guard let chosen = classHit ?? fallbackHit else { located = nil; return }
+        guard let chosen = classHit ?? fallbackHit else {
+            located = nil
+            locateBackoff.recordMiss()
+            return
+        }
+        locateBackoff.recordHit()
+        modeDebouncer.reset()
         matched = classHit != nil ? "class" : "fallback"
         let parent = AXKit.parent(chosen.button)
         located = Located(button: chosen.button, parent: parent, grandparent: parent.flatMap { AXKit.parent($0) },
