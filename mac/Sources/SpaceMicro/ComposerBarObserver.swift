@@ -10,8 +10,9 @@ import SMCore
 ///   the app believes is current; a text-based fallback is used only when the class is missing.
 /// - Located elements are cached; the hot path only reads those (one batched AX call for the button,
 ///   a few for the chip). A tree walk happens only on a real invalidation (`RelocationPolicy`): the cached
-///   button died, nothing is located (watchdog with backoff), the selected agent changed (its window
-///   only), or the focused window CHANGED to a window not known to be without a bar (that window only).
+///   button died, nothing is located (watchdog with backoff), the selected agent changed (the focused
+///   window, then the bar's window), or the focused window is not the bar's and was not searched without
+///   a bar in the last 15 s (that window only).
 ///   It used to re-walk every second whenever the bar lived in another window than the focused one.
 /// - An AXObserver on the Cursor application element triggers an immediate read (coalesced) on every
 ///   relevant notification; a safety poll reads only the cached elements (about 30 Hz while Cursor is in
@@ -181,8 +182,8 @@ final class ComposerBarObserver {
         queue.async { [weak self] in self?.scheduleRead(reason) }
     }
 
-    /// Search the bar's own window again (the selected agent changed: React may have replaced the bar);
-    /// the read follows at once. Other windows are not walked.
+    /// Search again because the selected agent changed (React may have replaced the bar): the focused window
+    /// and the bar's own window; the read follows at once. Other windows are walked only when the bar is gone.
     func requestRelocate(_ reason: String) {
         queue.async { [weak self] in
             guard let self else { return }
@@ -280,8 +281,8 @@ final class ComposerBarObserver {
         checkFocusedWindow(now: now)
     }
 
-    /// Asks the policy whether the focused window needs a search (only when it changed to a window that is
-    /// neither the bar's nor known to be without one).
+    /// Asks the policy whether the focused window needs a search (only when it is neither the bar's window
+    /// nor recently searched without a bar).
     private func checkFocusedWindow(now: Int64) {
         guard let app = appElement else { return }
         let focused: AXUIElement? = AXKit.attr(app, kAXFocusedWindowAttribute)
@@ -303,9 +304,7 @@ final class ComposerBarObserver {
         guard ensureApp() != nil else { return nil }
         if let reason = pendingRelocate {
             pendingRelocate = nil
-            // The bar's own window first; every window only when it is no longer there.
-            if let window = located?.window { locate(reason: reason, only: window, keepOnMiss: false) }
-            if located == nil { locate(reason: reason) }
+            relocate(reason: reason)
         }
         if let window = pendingScopedSearch {
             pendingScopedSearch = nil
@@ -323,6 +322,19 @@ final class ComposerBarObserver {
         let ms = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
         if publish { publishIfNeeded(gated(raw), trigger: trigger, readMs: ms) }
         return ReadResult(raw: raw, ms: ms)
+    }
+
+    /// The selected agent changed (or Cursor started). The focused window first when the bar lives in another
+    /// one (the new agent's chat is most likely in front, even in a window searched without a bar a moment
+    /// ago), then the bar's own window, then every window only when the bar is gone.
+    private func relocate(reason: String) {
+        if let app = appElement, let barWindow = located?.window,
+           let focused: AXUIElement = AXKit.attr(app, kAXFocusedWindowAttribute), !CFEqual(focused, barWindow) {
+            locate(reason: reason, only: focused, keepOnMiss: true)
+            if let window = located?.window, CFEqual(window, focused) { return }
+        }
+        if let window = located?.window { locate(reason: reason, only: window, keepOnMiss: false) }
+        if located == nil { locate(reason: reason) }
     }
 
     /// The reading with a transient effort replaced by the last stable one; a doubtful change is re-read soon.
@@ -437,6 +449,7 @@ final class ComposerBarObserver {
         relocation.reset()
         lock.lock(); sharedOpenedMenus.removeAll(); lock.unlock()
         locateBackoff.recordHit()
+        pendingScopedSearch = nil   // an element of the old process
         pid = 0
         updateStats { $0 = Stats() }
         emit(.note("composer bar observer reset: \(reason)"))

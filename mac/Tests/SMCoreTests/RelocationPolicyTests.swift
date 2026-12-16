@@ -10,9 +10,27 @@ final class RelocationPolicyTests: XCTestCase {
         var p = Policy()
         XCTAssertEqual(p.focused("A", located: "B", now: 0), .searchWindow("A"), "first sight of A: look once")
         p.noBar(in: "A", now: 0)
+        var searches = 0
         for second in 1...60 {
-            XCTAssertEqual(p.focused("A", located: "B", now: Int64(second) * 1000), .keep, "watchdog tick \(second)")
+            let now = Int64(second) * 1000
+            if case .searchWindow = p.focused("A", located: "B", now: now) {
+                searches += 1
+                p.noBar(in: "A", now: now)
+            }
         }
+        XCTAssertLessThanOrEqual(searches, Int(60_000 / Policy.barlessTTLms), "at most once per barless TTL, not every second")
+    }
+
+    /// A chat opened in the focused window after it was found without a bar, while the bar in the other
+    /// window stays alive: the focused window is looked at again after the TTL even with no focus change.
+    func testAFocusedWindowThatStaysFocusedIsLookedAtAgainAfterTheTTL() {
+        var p = Policy()
+        XCTAssertEqual(p.focused("A", located: "B", now: 0), .searchWindow("A"))
+        p.noBar(in: "A", now: 0)
+        XCTAssertEqual(p.focused("A", located: "B", now: Policy.barlessTTLms - 1), .keep)
+        XCTAssertEqual(p.focused("A", located: "B", now: Policy.barlessTTLms), .searchWindow("A"))
+        p.found(in: "A")
+        XCTAssertEqual(p.focused("A", located: "A", now: Policy.barlessTTLms + 1000), .keep)
     }
 
     func testFocusOnTheBarsWindowNeverSearches() {

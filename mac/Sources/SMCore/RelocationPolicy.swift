@@ -8,8 +8,10 @@ import Foundation
 /// each check walked the focused window, found nothing, walked the next, found the same bar again.
 /// Now a search happens only on a real invalidation:
 /// - the cached button died (`invalidated`), or nothing is located (the watchdog retries with backoff);
-/// - the focused window CHANGED since the last look, to a window that is neither the bar's window nor
-///   one recently searched without a bar (`barlessTTLms`); then only that window is searched.
+/// - the focused window is neither the bar's window nor one searched without a bar in the last
+///   `barlessTTLms`; then only that window is searched. A focused window without a bar is therefore looked
+///   at again at most every `barlessTTLms` while it stays focused (a chat may have opened in it), never
+///   every second.
 /// Pure: time comes in as `now` (ms).
 public struct RelocationPolicy<Window: Equatable> {
     public static var barlessTTLms: Int64 { 15_000 }
@@ -31,16 +33,14 @@ public struct RelocationPolicy<Window: Equatable> {
     /// the cached bar lives in (nil = nothing located).
     public mutating func focused(_ window: Window?, located: Window?, now: Int64) -> Decision {
         guard let window else { return .keep }
-        let changed = window != lastFocused
         lastFocused = window
-        guard changed else { return .keep }
         if let located, window == located { return .keep }
         barless.removeAll { $0.until <= now }
         if barless.contains(where: { $0.window == window }) { return .keep }
         return .searchWindow(window)
     }
 
-    /// A search of `window` found no bar: do not search it again for a while.
+    /// A search of `window` found no bar (or was cut short): do not search it again for a while.
     public mutating func noBar(in window: Window, now: Int64) {
         barless.removeAll { $0.window == window || $0.until <= now }
         barless.append((window, now + Self.barlessTTLms))
