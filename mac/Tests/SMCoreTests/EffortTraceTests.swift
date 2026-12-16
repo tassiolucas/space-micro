@@ -124,6 +124,20 @@ final class EffortTraceTests: XCTestCase {
     }
 
     func testTheMenuStringsAreInPortuguese() {
-        XCTAssertEqual(EffortDiagnosticsStrings.copyLogMenu, "Copiar log do esforço")
+        XCTAssertEqual(EffortDiagnosticsStrings.copyLogMenu, "Copiar log de sincronia")
+        XCTAssertEqual(EffortDiagnosticsStrings.source(.bar), "Fonte ao vivo: Barra do Cursor (Acessibilidade, por evento)")
+        XCTAssertEqual(EffortDiagnosticsStrings.source(.database), "Fonte ao vivo: banco (lento)")
+    }
+
+    func testTheSyncEventsFormatOneLineEach() {
+        let state = EffortTraceState(levelNames: ["low", "high"], applied: 1, target: nil, inFlight: 0, retries: 0)
+        let at = Date(timeIntervalSince1970: 0)
+        func line(_ e: EffortTraceEvent) -> String { EffortTrace.line(e, state: state, at: at, timeZone: TimeZone(identifier: "UTC")!) }
+        XCTAssertTrue(line(.bar(trigger: "AXTitleChanged", detail: "model=x", readMs: 1.5)).contains("BAR trigger=AXTitleChanged read=1.5ms"))
+        XCTAssertTrue(line(.relocate(reason: "agent-change", nodes: 812, ms: 40, matched: "class")).contains("RELOCATE reason=agent-change nodes=812 took=40ms matched=class"))
+        XCTAssertTrue(line(.agentChange(from: "a", to: nil)).contains("AGENT a -> -"))
+        XCTAssertTrue(line(.action(name: "mode", latencyMs: 90)).contains("ACTION mode screen-latency=90ms"))
+        XCTAssertTrue(line(.blindStop("2 presses, no change")).contains("BLIND-STOP 2 presses, no change"))
+        XCTAssertFalse(line(.blindStop("a\nb")).contains("\n"))
     }
 }

@@ -17,21 +17,41 @@ final class BridgeServer {
         var isExtension = false
         var capabilities: Set<String> = []
         var version = ""
+        var windowKind = BridgeWindowKind.unknown
+        var nativeWindowID: String?
+        /// Connection order: the routing is deterministic.
+        var sequence = 0
         init(fd: Int32) { self.fd = fd }
     }
     private var clients: [Int32: Client] = [:]
     private var nextID = 1
+    private var nextSequence = 0
+    /// The Cursor window being driven (from the composer bar's CSS class): requests go to the
+    /// extension client of that window, never to "any client".
+    var frontKind = BridgeWindowKind.unknown
     private var pending: [Int: ([String: Any]) -> Void] = [:]
 
     var extensionConnected: Bool { clients.values.contains { $0.isExtension } }
+
+    private var extensionClients: [Client] { clients.values.filter(\.isExtension).sorted { $0.sequence < $1.sequence } }
+
+    private var routedClient: Client? {
+        let list = extensionClients
+        let infos = list.map { BridgeClientInfo(capabilities: $0.capabilities, windowKind: $0.windowKind,
+                                                nativeWindowID: $0.nativeWindowID, version: $0.version) }
+        return BridgeRouting.pick(infos, front: frontKind).map { list[$0] }
+    }
+
+    /// An extension client exists for the window being driven (false in an Agents window without one).
+    var extensionReachable: Bool { routedClient != nil }
 
     /// Version the connected extension announced in its hello ("" when none or unknown).
     var extensionVersion: String { clients.values.first { $0.isExtension }?.version ?? "" }
 
     /// The connected extension can run `cycleN` (extension 0.2.0 or newer; older ones ignore it).
-    var supportsClassicWindow: Bool { clients.values.contains { $0.isExtension && $0.capabilities.contains(ClassicWindowBridge.capability) } }
-    var supportsSetModelParams: Bool { clients.values.contains { $0.isExtension && $0.capabilities.contains("setModelParams") } }
-    var supportsCycleN: Bool { clients.values.contains { $0.isExtension && $0.capabilities.contains("cycleN") } }
+    var supportsClassicWindow: Bool { routedClient?.capabilities.contains(ClassicWindowBridge.capability) ?? false }
+    var supportsSetModelParams: Bool { routedClient?.capabilities.contains("setModelParams") ?? false }
+    var supportsCycleN: Bool { routedClient?.capabilities.contains("cycleN") ?? false }
 
     func start(path: String) throws {
         try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
@@ -104,6 +124,10 @@ final class BridgeServer {
                 c.isExtension = true
                 c.capabilities = Set(obj["capabilities"] as? [String] ?? [])
                 c.version = obj["version"] as? String ?? ""
+                c.windowKind = BridgeRouting.kind(windowKind: obj["windowKind"] as? String, isGlass: obj["isGlass"] as? Bool)
+                c.nativeWindowID = (obj["nativeWindowId"] as? String) ?? (obj["nativeWindowId"] as? NSNumber)?.stringValue
+                nextSequence += 1
+                c.sequence = nextSequence
                 onExtension?(true)
             }
         case "result":
@@ -195,7 +219,7 @@ final class BridgeServer {
 
     private func request(_ body: [String: Any], timeout: TimeInterval = 3,
                          reply: @escaping ([String: Any]) -> Void, fail: () -> Void) {
-        guard let ext = clients.values.first(where: { $0.isExtension }) else { fail(); return }
+        guard let ext = routedClient else { fail(); return }
         let id = nextID
         nextID += 1
         var msg = body

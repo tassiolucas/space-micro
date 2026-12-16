@@ -57,6 +57,16 @@ public enum EffortTraceEvent: Equatable, Sendable {
     case changeSeen(from: Int, to: Int, latencyMs: Int64)
     /// A stage of a direct selection (route chosen, AX node found, fallback reason, latency).
     case direct(route: String, detail: String)
+    /// A composer bar reading: what triggered it (an AX notification name or "poll"), the values, the read time.
+    case bar(trigger: String, detail: String, readMs: Double)
+    /// The bar was searched for again: why, nodes walked, time, and what matched ("class", "fallback", "none").
+    case relocate(reason: String, nodes: Int, ms: Int, matched: String)
+    /// The selected agent changed (from the fast read); latency from the previous change detection.
+    case agentChange(from: String?, to: String?)
+    /// Something the app did and how long the screen took to show it.
+    case action(name: String, latencyMs: Int64)
+    /// The controller stopped pressing because nothing changed.
+    case blindStop(String)
 }
 
 public enum EffortTrace {
@@ -110,6 +120,16 @@ public enum EffortTrace {
             return ("CHANGED", "\(state.describe(from)) -> \(state.describe(to)) latency=\(latencyMs)ms")
         case .direct(let route, let detail):
             return ("DIRECT", "\(route) \(detail)")
+        case .bar(let trigger, let detail, let readMs):
+            return ("BAR", "trigger=\(trigger) read=\(String(format: "%.1f", readMs))ms \(detail)")
+        case .relocate(let reason, let nodes, let ms, let matched):
+            return ("RELOCATE", "reason=\(reason) nodes=\(nodes) took=\(ms)ms matched=\(matched)")
+        case .agentChange(let from, let to):
+            return ("AGENT", "\(from ?? "-") -> \(to ?? "-")")
+        case .action(let name, let latencyMs):
+            return ("ACTION", "\(name) screen-latency=\(latencyMs)ms")
+        case .blindStop(let reason):
+            return ("BLIND-STOP", reason)
         }
     }
 
@@ -176,12 +196,20 @@ public final class EffortLogFile: @unchecked Sendable {
 
 /// pt-BR texts of the diagnostics menu about the effort trace.
 public enum EffortDiagnosticsStrings {
-    public static let copyLogMenu = "Copiar log do esforço"
-    public static let logCopied = "Log do esforço copiado para a área de transferência"
-    public static let logEmpty = "O log do esforço ainda está vazio"
-    public static let sourceNone = "Esforço: ainda sem leitura"
-    public static let sourceAX = "Esforço lido da tela do Cursor (Acessibilidade)"
-    public static let sourceDB = "Esforço lido do banco (baixa confiança): botão do modelo não achado"
+    public static let copyLogMenu = "Copiar log de sincronia"
+    public static let logCopied = "Log de sincronia copiado para a área de transferência"
+    public static let logEmpty = "O log de sincronia ainda está vazio"
+    public static let sourceNone = "Fonte ao vivo: ainda sem leitura"
+    public static let sourceBar = "Fonte ao vivo: Barra do Cursor (Acessibilidade, por evento)"
+    public static let sourceDatabase = "Fonte ao vivo: banco (lento)"
+
+    public static func source(_ source: LiveSource) -> String {
+        switch source {
+        case .bar: return sourceBar
+        case .database: return sourceDatabase
+        case .none: return sourceNone
+        }
+    }
 }
 
 extension EffortTracker {

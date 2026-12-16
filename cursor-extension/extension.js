@@ -16,7 +16,10 @@
 //                 classic window only: sets the selected chat's model parameters directly (`params`
 //                 replaces the model's whole list, so the app sends every current value). In the Agents
 //                 window the same command would create a NEW agent, so the reply is {"handled":false}.
-//   ext -> app: {"type":"hello","client":"cursor-extension",...}
+//   ext -> app: {"type":"hello","client":"cursor-extension","version":"0.5.0","capabilities":[...],"workspace":[...],
+//                "windowKind":"classic"|"agents","isGlass":false,"glassWorkspaceRole":...,"nativeWindowId":...}
+//                The window identity lets the app send each request to the extension of the window being driven
+//                (every field is read defensively: `vscode.cursor` is only present in some windows/versions).
 //               {"type":"result","id":1,"ok":true}
 //               {"type":"result","id":3,"ok":true,"done":3,"requested":3,"command":"...","elapsedMs":41}
 //                 (done = runs that finished; error "expired" = skipped or stopped because of ttlMs)
@@ -25,8 +28,8 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 
-const VERSION = '0.4.0';
-const CAPABILITIES = ['cycleN', 'classicWindow', 'setModelParams'];
+const VERSION = '0.5.0';
+const CAPABILITIES = ['cycleN', 'classicWindow', 'setModelParams', 'windowIdentity'];
 const SOCK = path.join(os.homedir(), 'Library', 'Application Support', 'SpaceMicro', 'bridge.sock');
 let socket = null;
 let retry = null;
@@ -114,6 +117,37 @@ const FOCUS_SETTLE_MS = 60;
 
 async function isClassicWindow() {
   return !(await knownCommands()).has(AGENTS_WINDOW_MARKER);
+}
+
+/** Plain values describing this window; every read is guarded, an unavailable one is simply left out. */
+function windowIdentity() {
+  const out = {};
+  let cursor;
+  try { cursor = vscode.cursor; } catch (e) { cursor = undefined; }
+  if (!cursor) return out;
+  const read = name => { try { return cursor[name]; } catch (e) { return undefined; } };
+  const isGlass = read('isGlass');
+  if (typeof isGlass === 'boolean') out.isGlass = isGlass;
+  for (const name of ['glassWorkspaceRole', 'nativeWindowId']) {
+    const value = read(name);
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') out[name] = value;
+  }
+  return out;
+}
+
+/** The hello message: version, capabilities, workspace and which window this extension lives in. */
+async function buildHello() {
+  const identity = windowIdentity();
+  let windowKind;
+  if (identity.isGlass === true) windowKind = 'agents';
+  else if (identity.isGlass === false) windowKind = 'classic';
+  else {
+    try { windowKind = (await isClassicWindow()) ? 'classic' : 'agents'; } catch (e) { windowKind = undefined; }
+  }
+  const hello = { type: 'hello', client: 'cursor-extension', version: VERSION, capabilities: CAPABILITIES,
+                  workspace: (vscode.workspace.workspaceFolders || []).map(f => f.uri.fsPath), ...identity };
+  if (windowKind) hello.windowKind = windowKind;
+  return hello;
 }
 
 /** Runs the classic-window chat command for `msg.type`; replies `handled:false` in the Agents window. */
@@ -230,8 +264,7 @@ function connect() {
     socket = s;
     setStatus(true);
     log('conectado ao app');
-    send({ type: 'hello', client: 'cursor-extension', version: VERSION, capabilities: CAPABILITIES,
-           workspace: (vscode.workspace.workspaceFolders || []).map(f => f.uri.fsPath) });
+    buildHello().then(hello => send(hello)).catch(e => log(`hello falhou: ${e && e.message}`));
   });
   s.on('data', chunk => {
     buffer += chunk.toString('utf8');
@@ -272,5 +305,5 @@ function deactivate() { disposed = true; if (socket) socket.destroy(); }
 module.exports = {
   activate,
   deactivate,
-  _test: { cycleN, classicChat, setModelParams, validModelParams, firstAvailable, setSink: fn => { sink = fn; }, resetCache: () => { commandCache = null; } },
+  _test: { cycleN, classicChat, setModelParams, buildHello, windowIdentity, validModelParams, firstAvailable, setSink: fn => { sink = fn; }, resetCache: () => { commandCache = null; } },
 };

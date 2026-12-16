@@ -62,7 +62,10 @@ private struct Run {
                 } else {
                     controller.directFailed()
                 }
-            case .finished, .gaveUp:
+            case .blind(let count):
+                for _ in 0..<count { cursor.press() }
+                controller.blindSent(now: now)
+            case .finished, .gaveUp, .blindStop:
                 return
             }
         }
@@ -112,7 +115,7 @@ final class EffortControllerTests: XCTestCase {
 
     func testTheOnlyOneOfThreeBurstPressesTookEffectScenarioNeverStaysOffByTwo() {
         // The field failure: a "down one" burst where two of three presses were swallowed.
-        var r = Run(levels: 4, at: 0, effects: [1, 0, 0, 1, 1, 1])
+        var r = Run(levels: 4, at: 0, effects: [1, 0, 1, 1])
         r.turn(1); r.turn(1); r.turn(1)   // up to level 3
         r.run()
         XCTAssertEqual(r.cursor.level, 3)
@@ -122,7 +125,7 @@ final class EffortControllerTests: XCTestCase {
     func testANewDetentDuringTheLoopOnlyMovesTheTarget() {
         var r = Run(levels: 6, at: 0)
         for _ in 0..<4 { r.turn(1) }
-        r.run(for: 250)   // loop under way, not finished
+        r.run(for: 120)   // loop under way (first presses sent), not finished
         XCTAssertEqual(r.controller.target, 4)
         r.turn(1)         // knob again while the loop works
         XCTAssertEqual(r.controller.target, 5)
@@ -150,31 +153,61 @@ final class EffortControllerTests: XCTestCase {
         XCTAssertEqual(r.controller.target, 1)
     }
 
-    func testGivesUpAfterTwiceTheLevelCountAndAdoptsWhatCursorShows() {
+    func testStopsBlindAfterTwoPressesWithNoObservedChangeAndAdoptsWhatCursorShows() {
         var r = Run(levels: 3, at: 0, effects: Array(repeating: 0, count: 40))
         r.turn(1)
-        var gaveUp: EffortController.Action?
+        var stopped: EffortController.Action?
         let end = r.now + 60_000
-        while r.now < end, gaveUp == nil {
+        while r.now < end, stopped == nil {
             r.now += 25
             _ = r.controller.observe(r.cursor.level, now: r.now)
             switch r.controller.next(now: r.now) {
             case .press: r.controller.pressSent(now: r.now); r.cursor.press()
-            case .gaveUp(let level): gaveUp = .gaveUp(level: level)
+            case .blindStop(let level): stopped = .blindStop(level: level)
             default: break
             }
         }
-        XCTAssertEqual(gaveUp, .gaveUp(level: 0))
-        XCTAssertEqual(r.cursor.presses, 6)   // 2 x levels
+        XCTAssertEqual(stopped, .blindStop(level: 0))
+        XCTAssertEqual(r.cursor.presses, EffortController.blindStopPresses)
         XCTAssertNil(r.controller.target)
         XCTAssertEqual(r.controller.shownIndex, 0)   // the UI snaps to the observed value
+    }
+
+    func testAnUnreadableBarNeverMakesTheControllerKeepPressing() {
+        // The recorded failure: the label cannot be matched, so no change is ever observed.
+        var c = EffortController(levels: 4)
+        _ = c.observe(0, now: 0)
+        _ = c.detent(1, now: 0); _ = c.detent(1, now: 0); _ = c.detent(1, now: 0)
+        var sent = 0
+        var now: Int64 = 0
+        var ended = false
+        while now < 30_000, !ended {
+            now += 25
+            _ = c.observe(nil, now: now)   // nothing readable
+            switch c.next(now: now) {
+            case .press: c.pressSent(now: now); sent += 1
+            case .blindStop, .gaveUp: ended = true
+            default: break
+            }
+        }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(sent, 2)
+        XCTAssertLessThanOrEqual(now, 2 * EffortController.axChangeTimeoutMs + 400)
+    }
+
+    func testLostPressesThatAreNotConsecutiveDoNotTriggerTheBlindStop() {
+        var r = Run(levels: 6, at: 0, effects: [0, 1, 0, 1, 1])
+        for _ in 0..<3 { r.turn(1) }
+        r.run()
+        XCTAssertEqual(r.cursor.level, 3)
+        XCTAssertNil(r.controller.target)
     }
 
     func testCoalescesTheKnobBeforeActing() {
         var c = EffortController(levels: 4)
         _ = c.observe(0, now: 0)
         _ = c.detent(1, now: 1000)
-        XCTAssertEqual(c.next(now: 1100), .none)
+        XCTAssertEqual(c.next(now: 1000 + EffortController.coalesceMs - 1), .none)
         XCTAssertEqual(c.next(now: 1000 + EffortController.coalesceMs), .press)
     }
 
@@ -279,26 +312,60 @@ final class EffortControllerTests: XCTestCase {
 
     // MARK: Database only (low confidence)
 
-    func testDatabaseOnlyKeepsOnePressAtATimeWithAGap() {
-        var r = Run(levels: 4, at: 0, source: .database)
-        r.turn(1); r.turn(1); r.turn(1)
-        r.run()
-        XCTAssertEqual(r.cursor.level, 3)
-        XCTAssertEqual(r.cursor.presses, 3)
-        XCTAssertTrue(zip(r.pressTimes, r.pressTimes.dropFirst()).allSatisfy { $1 - $0 >= EffortController.dbMinGapMs })
+    func testTheDatabaseNeverDrivesPressesOneByOneItSendsOneBlindBurst() {
+        var c = EffortController(levels: 4)
+        _ = c.observe(0, now: 0, source: .database)
+        _ = c.detent(1, now: 0); _ = c.detent(1, now: 0); _ = c.detent(1, now: 0)
+        XCTAssertEqual(c.next(now: 300), .blind(count: 3))
+        c.blindSent(now: 300)
+        XCTAssertNil(c.target)
+        XCTAssertEqual(c.shownIndex, 3)
+        XCTAssertEqual(c.next(now: 2000), .none)   // no retries
+    }
+
+    func testTheBlindCountIsTheForwardDistanceFromTheLastKnownLevel() {
+        var c = EffortController(levels: 4)
+        _ = c.observe(3, now: 0, source: .database)
+        _ = c.detent(-1, now: 0)   // 3 -> 2: three forward presses with wrapping
+        XCTAssertEqual(c.next(now: 300), .blind(count: 3))
+        var u = EffortController(levels: 4)
+        _ = u.observe(EffortController.unset, now: 0, source: .database)
+        _ = u.detent(1, now: 0)    // unset -> 0
+        XCTAssertEqual(u.next(now: 300), .blind(count: 1))
+    }
+
+    func testABarThatGoesAwayDegradesToTheDatabaseAndTheNextRunIsBlind() {
+        var c = EffortController(levels: 5)
+        _ = c.observe(1, now: 0)
+        c.degradeToDatabase()
+        _ = c.detent(1, now: 10)
+        XCTAssertEqual(c.next(now: 400), .blind(count: 1))
     }
 
     func testAStaleDatabaseReadingRightAfterARunDoesNotRevertTheDisplay() {
         var c = EffortController(levels: 4)
-        _ = c.observe(0, now: 0, source: .database)
+        _ = c.observe(0, now: 0)
         _ = c.detent(1, now: 0)
         XCTAssertEqual(c.next(now: 300), .press)
         c.pressSent(now: 300)
-        _ = c.observe(1, now: 400, source: .database)
+        _ = c.observe(1, now: 400)
         XCTAssertEqual(c.next(now: 500), .finished(level: 1, unverified: false))
         XCTAssertEqual(c.observe(0, now: 600, source: .database), .unchanged)   // lagging database
         XCTAssertEqual(c.shownIndex, 1)
         XCTAssertEqual(c.observe(0, now: 500 + EffortController.dbQuietMs + 1, source: .database), .adopted(0))
+    }
+
+    func testTheBarChangingTheModelMidRunCannotRunAway() {
+        // Believed model has 4 levels; the bar then shows another model with 2 levels (reset), and the
+        // old target must not survive into the new level space.
+        var c = EffortController(levels: 4)
+        _ = c.observe(0, now: 0)
+        _ = c.detent(1, now: 0); _ = c.detent(1, now: 0); _ = c.detent(1, now: 0)
+        c.reset(levels: 2)
+        XCTAssertNil(c.target)
+        XCTAssertEqual(c.next(now: 1000), .none)
+        XCTAssertEqual(c.observe(1, now: 1010), .adopted(1))
+        XCTAssertEqual(c.detent(1, now: 1020), .atEdge)
     }
 
     // MARK: No readings at all

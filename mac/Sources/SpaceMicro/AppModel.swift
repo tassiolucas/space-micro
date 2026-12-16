@@ -50,25 +50,43 @@ final class AppModel: ObservableObject {
     private var modeRefreshToken = 0
     private enum PacedKey { case mode }
     private var pacedKeys = PacedQueue<PacedKey>(minGapMs: 100)
-    /// Every Accessibility call of the effort path runs here, never on the main thread.
-    private let axQueue = DispatchQueue(label: "space-micro.effort-ax", qos: .userInteractive)
-    private var axReadInFlight = false
-    private var lastAXReadAt: Int64 = 0
-    /// Last time the composer's model button gave a level (AX is the truth while fresh).
-    private var lastAXLevelAt: Int64 = -1_000_000
+    /// The single live source for model, effort and mode: the composer bar read through Accessibility,
+    /// event driven (see `ComposerBarObserver`). The database is only the slow, low-confidence reconciler.
+    private lazy var observer = ComposerBarObserver(bundleIDs: config.cursorBundleIDs)
+    private lazy var pickerRoute = AXPickerRoute(observer: observer, cursorIsFrontmost: { [weak self] in self?.ax.isFrontmost ?? false })
+    /// Route B (the picker menus) waits for the UI, so it never runs on the main thread.
+    private let pickerQueue = DispatchQueue(label: "space-micro.picker-route", qos: .userInteractive)
+    /// The fast selected-agent read has its own queue so it never waits behind the heavy snapshot.
+    private let agentQueue = DispatchQueue(label: "space-micro.selected-agent", qos: .userInteractive)
+    private var pickerHealth = PickerRouteHealth()
+    private var mirror = LiveMirror()
+    private var agentPollInFlight = false
+    private var lastAgentPollAt: Int64 = 0
+    private var lastAgentChangeAt: Int64 = -1_000_000
+    private var lastFrontCheckAt: Int64 = 0
+    private var cursorFrontSince: Int64?
+    /// What the app just did and when, to log how long the screen took to show it.
+    private var pendingAction: (name: String, at: Int64)?
     private var lastAXTraceKey = ""
     private var directBusy = false
-    /// The bridge said `setModelParams` is not for this window (Agents window): do not ask again.
+    /// Bumped whenever a direct selection in flight stops being about the current agent/model: its late
+    /// answer is then ignored instead of acting on (or fixing a target for) something else.
+    private var directGeneration = 0
+    /// The bridge said `setModelParams` is not for this window kind (Agents window): do not ask again
+    /// until the window kind changes.
     private var setParamsRefused = false
     /// Parameters of the current model as the database last reported them (for `setModelParams`).
     private var lastParameters: [String: String] = [:]
-    @Published private(set) var effortSourceText = EffortDiagnosticsStrings.sourceNone
-    private static let axFreshMs: Int64 = 1500
-    private static let axLoopPollMs: Int64 = 50
-    private static let axIdlePollMs: Int64 = 500
+    @Published private(set) var liveSourceText = EffortDiagnosticsStrings.sourceNone
+    private static let agentPollEveryMs: Int64 = 100
+    private static let frontCheckEveryMs: Int64 = 100
+    private static let pickerFrontMs: Int64 = 250
     private static let effortCommands = ["glass.cycleModelParameter", "composer.cycleModelParameter"]
     private static let effortReadEveryMs: Int64 = 250
     private static let pressTimeoutSeconds = 1.8
+    private static let agentConfirmMs: Int64 = 600
+    private static let agentConfirmPollMs = 30
+    private static let blindPressGapMs = 60
     private var modeGuard = OptimisticValue<String>()
     private var effort = EffortTracker()
     private var bindingSlot: Int?
@@ -76,7 +94,8 @@ final class AppModel: ObservableObject {
     private var modelCatalog = CursorModelSettings(enabled: [], catalog: [])
     private var lastInputAt: Int64 = 0
     private var lastLiveSyncAt: Int64 = 0
-    private static let liveSyncEveryMs: Int64 = 500
+    /// Database reconciler: only while the bar is not being read, and slow (the database lags anyway).
+    private static let dbReconcileEveryMs: Int64 = 1000
     private static let liveSyncQuietMs: Int64 = 800
     private var lastMissingAccessNoteAt: Int64 = 0
     private static let missingAccessNoteEveryMs: Int64 = 3000
@@ -104,8 +123,8 @@ final class AppModel: ObservableObject {
     /// Append-only trace of the whole effort path (~/Library/Logs/SpaceMicro/effort.log).
     private let effortLog = EffortLogFile(url: Paths.effortLog)
 
-    private func trace(_ event: EffortTraceEvent) {
-        effortLog.append(EffortTrace.line(event, state: effort.traceState, at: Date()))
+    private func trace(_ event: EffortTraceEvent, at date: Date = Date()) {
+        effortLog.append(EffortTrace.line(event, state: effort.traceState, at: date))
     }
 
     func start() {
@@ -148,6 +167,13 @@ final class AppModel: ObservableObject {
         }
         do { try bridge.start(path: Paths.socket) } catch { note("Falha ao abrir o socket da ponte: \(error)") }
 
+        observer.setCatalog(modelCatalog.catalog)
+        observer.onSample = { [weak self] sample in self?.barSample(sample) }
+        observer.onWindowEvent = { [weak self] name in self?.pollAgentNow(reason: name) }
+        observer.onTrace = { [weak self] event, date in self?.trace(event, at: date) }
+        observer.onLost = { [weak self] reason in self?.pollAgentNow(reason: "bar-lost: \(reason)") }
+        observer.start()
+
         // .common (not the default mode) so menus, modal alerts and event tracking do not stop the
         // heartbeat; without hello every 1 s the firmware drops back to plug and play after 3 s.
         let t = Timer(timeInterval: 0.02, repeats: true) { [weak self] _ in self?.tick() }
@@ -167,7 +193,14 @@ final class AppModel: ObservableObject {
         if id != Bundle.main.bundleIdentifier {
             lastExternalApp = ExternalApp(bundleID: id, name: app.localizedName ?? id)
         }
-        guard config.cursorBundleIDs.contains(id) else { return }
+        guard config.cursorBundleIDs.contains(id) else {
+            cursorFrontSince = nil
+            return
+        }
+        cursorFrontSince = now()
+        observer.setFrontmost(true)
+        observer.requestRead("app-activated")
+        pollAgentNow(reason: "app-activated")
         readSnapshot { [weak self] snap in
             guard let self else { return }
             self.adopt(snap)
@@ -338,6 +371,7 @@ final class AppModel: ObservableObject {
     private func loadCursorModels() {
         guard let settings = store.modelSettings() else { return }
         modelCatalog = settings
+        observer.setCatalog(settings.catalog)
         let presets = CursorModelMenu.presets(for: settings)
         if !presets.isEmpty { config.models = presets }
         refreshEffortSupport()
@@ -348,6 +382,7 @@ final class AppModel: ObservableObject {
         interpreter.invertEncoder = config.invertEncoder
         joystick.repeatMs = Int64(config.scrollRepeatMs)
         ax.bundleIDs = config.cursorBundleIDs
+        observer.setBundleIDs(config.cursorBundleIDs)
         modelIndex = min(modelIndex, max(0, config.models.count - 1))
     }
 
@@ -409,7 +444,10 @@ final class AppModel: ObservableObject {
             accessibilityOK = AXIsProcessTrusted()
         }
         if t - lastSnapshotAt >= Self.snapshotEveryMs { refreshSnapshot() }
-        if t - lastLiveSyncAt >= Self.liveSyncEveryMs { syncWithCursor(now: t) }
+        if t - lastAgentPollAt >= Self.agentPollEveryMs { pollAgentNow(reason: "poll") }
+        if t - lastFrontCheckAt >= Self.frontCheckEveryMs { updateFrontmost(now: t) }
+        trackLiveSource(now: t)
+        if !mirror.isBarFresh(now: t), t - lastLiveSyncAt >= Self.dbReconcileEveryMs { syncWithCursor(now: t) }
         let frameChanged = refreshLightFrame(now: t)
         if device != nil, lightsDirty || frameChanged || t - lastLightsPush >= 2000 { pushLights(now: t) }
     }
@@ -445,10 +483,7 @@ final class AppModel: ObservableObject {
         }
         let previous = snapshot.selectedAgent
         snapshot = snap
-        if snap.selectedAgent != previous {
-            conversationChanged()
-            refreshMode(changedFrom: nil, attempts: 1, flash: false)
-        }
+        if snap.selectedAgent != previous { followAgent(snap.selectedAgent, source: "snapshot") }
         var s = slots
         s.reconcile(with: snap.headers)
         s.applyPendingQuestions(snap.pendingQuestionIDs)
@@ -509,6 +544,7 @@ final class AppModel: ObservableObject {
         switch DeviceCodec.decode(json) {
         case .input(let input):
             lastInputAt = now()
+            observer.noteActivity()
             for intent in interpreter.handle(input, now: now()) { perform(intent) }
         case .profile(let n):
             adoptProfile(n)
@@ -668,23 +704,34 @@ final class AppModel: ObservableObject {
             let attempted = tried + [step.name]
             let next = { self.runNavigation(steps.dropFirst(), id: id, tried: attempted, completion: completion) }
             guard acted else { next(); return }
-            self.confirmSelected(id, attempts: 5) { confirmed in
+            self.confirmSelected(id) { confirmed in
                 if confirmed { completion(true, step.name) } else { next() }
             }
         }
     }
 
-    private func confirmSelected(_ id: String?, attempts: Int, done: @escaping (Bool) -> Void) {
+    /// Confirms an agent switch through the fast selected-agent read (every 30 ms, up to 600 ms), not full snapshots.
+    private func confirmSelected(_ id: String?, done: @escaping (Bool) -> Void) {
         guard let id else { done(true); return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            guard let self else { return }
-            self.readSnapshot { snap in
-                self.adopt(snap)
-                if snap.selectedAgent == id { done(true); return }
-                if attempts <= 1 { done(false); return }
-                self.confirmSelected(id, attempts: attempts - 1, done: done)
+        let deadline = now() + Self.agentConfirmMs
+        func check() {
+            let store = self.store
+            agentQueue.async { [weak self] in
+                let read = store.selectedAgent()
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if case .value(let current) = read, current == id {
+                        self.followAgent(id, source: "confirm")
+                        done(true)
+                    } else if self.now() < deadline {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Self.agentConfirmPollMs), execute: check)
+                    } else {
+                        done(false)
+                    }
+                }
             }
         }
+        check()
     }
 
     // MARK: - Hooks
@@ -694,7 +741,7 @@ final class AppModel: ObservableObject {
         lastHookNote = [event.event, event.toolName].compactMap { $0 }.joined(separator: " · ") + " (\(now() / 1000)s)"
         if let c = event.conversationID { lastHook = (c, now()) }
         var s = slots
-        let focusedID = ax.isFrontmost ? snapshot.selectedAgent : nil
+        let focusedID = ax.isFrontmost ? selectedAgentID : nil
         if let i = s.apply(event, focusedID: focusedID) {
             if event.event == "stop", s.slots[i].status == .done { beep(1800, 50) }
         }
@@ -740,7 +787,7 @@ final class AppModel: ObservableObject {
     private func scheduleQuickSync() {
         for delay in [Self.afterChangeSyncMs, Self.afterChangeSyncMs + 600] {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self] in
-                guard let self else { return }
+                guard let self, !self.mirror.isBarFresh(now: self.now()) else { return }   // the bar is the truth
                 self.syncWithCursor(now: self.now(), force: true)
             }
         }
@@ -782,8 +829,13 @@ final class AppModel: ObservableObject {
             }
         }
         effort.controller.directAllowed = config.effortDirectSelect
-        lastAXReadAt = 0   // look at Cursor's label right away
-        if needsReading { syncWithCursor(now: t, force: true) }
+        pendingAction = ("effort knob", t)
+        observer.noteActivity()
+        observer.requestRead("knob")   // look at Cursor's label right away
+        if needsReading {
+            observer.requestRead("needs-reading")
+            if !mirror.isBarFresh(now: t) { syncWithCursor(now: t, force: true) }
+        }
         effortChanged(flash: moved)
     }
 
@@ -805,13 +857,13 @@ final class AppModel: ObservableObject {
             beep(400, 60)
             effortChanged(flash: false)
         }
-        requestAXRead(now: t)
         guard !directBusy else { return }
         switch effort.controller.next(now: t) {
         case .none:
             break
         case .read:
-            if t - lastLiveSyncAt >= Self.effortReadEveryMs { syncWithCursor(now: t, force: true) }
+            observer.requestRead("controller-read")
+            if !mirror.isBarFresh(now: t), t - lastLiveSyncAt >= Self.effortReadEveryMs { syncWithCursor(now: t, force: true) }
         case .press:
             sendPress(now: t)
         case .direct(let level):
@@ -824,54 +876,35 @@ final class AppModel: ObservableObject {
             note("Esforço: não consegui chegar ao nível pedido")
             beep(400, 60)
             effortChanged(flash: true)   // snap the UI to what Cursor really shows
+        case .blindStop(let level):
+            trace(.blindStop("\(EffortController.blindStopPresses) presses in a row changed nothing: adopting observed \(level)"))
+            note("Esforço: o Cursor não respondeu aos toques")
+            beep(400, 60)
+            effortChanged(flash: true)
+        case .blind(let count):
+            sendBlind(count: count, now: t)
         }
     }
 
-    // MARK: Effort: observing (Accessibility first, database as the low-confidence fallback)
-
-    /// Reads the composer's model button on the AX queue (the main thread never waits for it).
-    private func requestAXRead(now t: Int64) {
-        guard !axReadInFlight, drivesCursor, AXIsProcessTrusted(),
-              case .known(let parameter) = effort.support,
-              let modelName = modelCatalog.model(matching: currentModelID)?.displayName else { return }
-        let every = effort.controller.isLooping ? Self.axLoopPollMs : Self.axIdlePollMs
-        guard t - lastAXReadAt >= every else { return }
-        lastAXReadAt = t
-        axReadInFlight = true
-        let ax = self.ax
-        axQueue.async { [weak self] in
-            let accepts: (String) -> Bool = { EffortLabel.level(in: $0, modelName: modelName, parameter: parameter) != nil }
-            let reading = ax.locateModelButton(modelName: modelName, accepts: accepts).reading
-            let level = reading.text.flatMap { EffortLabel.level(in: $0, modelName: modelName, parameter: parameter) }
-            DispatchQueue.main.async { self?.axRead(reading, level: level) }
-        }
-    }
-
-    private func axRead(_ reading: CursorAX.ModelButtonReading, level: Int?) {
-        axReadInFlight = false
-        guard case .known = effort.support else { return }
-        let t = now()
-        let detail = "role=\(reading.role) text='\(reading.text ?? "")' windows=\(reading.windows) candidates=\(reading.candidates)"
-        guard let level else {
-            let key = "none:\(reading.found):\(reading.text ?? "")"
-            if key != lastAXTraceKey || effort.controller.isLooping {
-                lastAXTraceKey = key
-                trace(.observe(source: "ax", raw: nil, detail: reading.found ? "no level in the label; \(detail)" : "model button not found; \(detail)"))
+    /// Only the database is available (no live bar reading): the forward distance is computed once and sent
+    /// as one unverified burst. Never retried, never repeated one press at a time.
+    private func sendBlind(count: Int, now t: Int64) {
+        trace(.fallback("no live bar reading: ONE blind burst of \(count) presses, unverified, no retries"))
+        effort.controller.blindSent(now: t)
+        effortChanged(flash: true)
+        guard drivesCursor, count > 0 else { return }
+        if bridge.supportsCycleN {
+            bridge.cycle(commands: Self.effortCommands, count: count, timeout: Self.pressTimeoutSeconds + 0.4 * Double(count)) { [weak self] reply in
+                self?.trace(.ack(done: reply.done, planned: count, command: reply.command, error: reply.error, latencyMs: reply.latencyMs))
             }
-            if t - lastAXLevelAt >= Self.axFreshMs { setEffortSource(.database) }
             return
         }
-        lastAXLevelAt = t
-        setEffortSource(.accessibility)
-        let before = effort.levelIndex
-        let observation = effort.controller.observe(level, now: t, source: .accessibility)
-        let key = "level:\(level)"
-        if effort.controller.isBusy || key != lastAXTraceKey {
-            lastAXTraceKey = key
-            trace(.observe(source: "ax", raw: level, detail: "\(Self.traceName(of: observation)); \(detail)"))
+        for i in 0..<count {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(i * Self.blindPressGapMs)) { [weak self] in self?.keystrokePress() }
         }
-        handle(observation, before: before)
     }
+
+    // MARK: Live mirror (composer bar by events; database as the slow fallback)
 
     private func handle(_ observation: EffortController.Observation, before: Int?) {
         switch observation {
@@ -885,9 +918,163 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func setEffortSource(_ source: ObservationSource) {
-        let text = source == .accessibility ? EffortDiagnosticsStrings.sourceAX : EffortDiagnosticsStrings.sourceDB
-        if effortSourceText != text { effortSourceText = text }
+    /// A reading of the composer bar arrived (an AX notification or the safety poll): adopt it at once.
+    private func barSample(_ sample: ComposerBarObserver.Sample) {
+        let t = now()
+        let change = mirror.apply(bar: sample.reading, catalog: modelCatalog.catalog, now: t)
+        if !change.isEmpty {
+            trace(.bar(trigger: sample.trigger, detail: Self.describe(sample.reading), readMs: sample.readMs), at: sample.at)
+            if let action = pendingAction, change.contains(.mode) || change.contains(.effort) || change.contains(.model) {
+                trace(.action(name: action.name, latencyMs: t - action.at))
+                pendingAction = nil
+            }
+        }
+        applyMirror(change, fromBar: true, now: t)
+        effortTick(now: t)   // decide at once from what the screen shows, not on the next 20 ms tick
+    }
+
+    private static func describe(_ r: ComposerBarReading) -> String {
+        "model=\(r.model) effort=\(r.effort) mode=\(r.modeID) window=\(r.windowKind.rawValue) expanded=\(r.expanded)"
+            + (r.truncated ? " truncated" : "") + (r.maxSuffix ? " MAX" : "") + " text='\(r.text)'"
+    }
+
+    /// Takes what the mirror changed into the UI state, the effort controller and the bridge routing.
+    private func applyMirror(_ change: LiveMirror.Change, fromBar: Bool, now t: Int64) {
+        if change.contains(.windowKind) {
+            bridge.frontKind = mirror.windowKind
+            setParamsRefused = false   // the refusal is per window kind
+            trace(.note("window kind: \(mirror.windowKind.rawValue) (from the model picker's CSS class)"))
+        }
+        if change.contains(.model) { adoptMirroredModel() }
+        if change.contains(.mode) { adoptMirroredMode(fromBar: fromBar, now: t) }
+        adoptMirroredEffort(change: change, source: fromBar ? .accessibility : .database, now: t)
+    }
+
+    private func adoptMirroredModel() {
+        guard let id = mirror.modelID else {
+            currentModelID = nil   // unknown model: no levels are guessed
+            refreshEffortSupport()
+            return
+        }
+        adopt(modelID: id)
+    }
+
+    private func adoptMirroredMode(fromBar: Bool, now t: Int64) {
+        guard let id = mirror.modeID else {
+            currentMode = nil
+            lightsDirty = true
+            return
+        }
+        var shownID = id
+        if fromBar {
+            modeGuard.reset(id)   // the bar is what the screen shows: no optimistic hold against it
+        } else {
+            modeGuard.observe(id, now: t)
+            shownID = modeGuard.value ?? id
+        }
+        guard shownID != currentMode?.id else { return }
+        let shown = CursorMode.named(shownID)
+        let hadMode = currentMode != nil
+        currentMode = shown
+        lightsDirty = true
+        guard hadMode, t - lastAgentChangeAt > 600 else { return }
+        flashRing(rgb: config.ringColors.mode(shown.id), ms: 1500)
+        note("Modo: \(shown.label)")
+    }
+
+    private func adoptMirroredEffort(change: LiveMirror.Change, source: ObservationSource, now t: Int64) {
+        guard case .known = effort.support else { return }
+        guard let level = mirror.effortLevel else {
+            if change.contains(.effort), mirror.effort == nil {
+                effort.forgetLevel()
+                effortChanged(flash: false)
+            }
+            return
+        }
+        let before = effort.levelIndex
+        let observation = effort.controller.observe(level, now: t, source: source)
+        let key = "\(source.rawValue):\(level)"
+        if change.contains(.effort) || key != lastAXTraceKey {
+            lastAXTraceKey = key
+            trace(.observe(source: source.rawValue, raw: level, detail: Self.traceName(of: observation)))
+        }
+        handle(observation, before: before)
+    }
+
+    /// The live source line of the Diagnóstico menu; degrades the controller to "blind" when the bar went quiet.
+    private func trackLiveSource(now t: Int64) {
+        let text = EffortDiagnosticsStrings.source(mirror.source(now: t))
+        if liveSourceText != text { liveSourceText = text }
+        if !mirror.isBarFresh(now: t) {
+            // The agent changed and no bar reading replaced the previous agent's values: drop them.
+            let dropped = mirror.expireStale(now: t)
+            if !dropped.isEmpty { applyMirror(dropped, fromBar: false, now: t) }
+        }
+        if !mirror.isBarFresh(now: t), mirror.lastBarAt >= 0, effort.controller.source == .accessibility {
+            effort.controller.degradeToDatabase()
+            trace(.note("composer bar not read for \(LiveMirror.barFreshMs) ms: the database is the (low confidence) source; presses are never driven by it"))
+        }
+    }
+
+    // MARK: Selected agent (fast read)
+
+    private var selectedAgentID: String? { mirror.agentID ?? snapshot.selectedAgent }
+
+    /// Reads `cursor/glass.selectedAgent` (one prepared query) off the main thread, at ~10 Hz and at once
+    /// on any AX focus/window notification. A change re-locates the bar and adopts its reading in the same pass.
+    private func pollAgentNow(reason: String) {
+        lastAgentPollAt = now()
+        guard drivesCursor, !agentPollInFlight else { return }
+        agentPollInFlight = true
+        let store = self.store
+        agentQueue.async { [weak self] in
+            let read = store.selectedAgent()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.agentPollInFlight = false
+                if case .value(let id) = read, let id { self.followAgent(id, source: reason) }
+            }
+        }
+    }
+
+    /// The selected agent changed. The UI is NOT cleared to blanks: the old values stay until the new bar
+    /// reading arrives (usually within milliseconds); `LiveMirror.expireStale` drops them if it never does.
+    private func followAgent(_ id: String?, source: String) {
+        let t = now()
+        let previous = mirror.agentID
+        let change = mirror.agentChanged(id, now: t)
+        guard change.contains(.agent) else { return }
+        lastAgentChangeAt = t
+        trace(.agentChange(from: previous, to: id))
+        effort.controller.abandon()   // a run toward the old agent's target must not continue
+        cancelDirect()
+        lastParameters = [:]
+        lastSnapshotAt = 0            // titles and slots follow at once
+        pendingAction = ("agent switch (\(source))", t)
+        observer.requestRelocate("agent-change")
+        effortChanged(flash: false)
+        lightsDirty = true
+    }
+
+    /// Late answers of direct routes started before this call are dropped.
+    private func cancelDirect() {
+        directGeneration += 1
+        directBusy = false
+    }
+
+    private func updateFrontmost(now t: Int64) {
+        lastFrontCheckAt = t
+        let front = ax.isFrontmost
+        observer.setFrontmost(front)
+        if !front { cursorFrontSince = nil }
+    }
+
+    /// Cursor has been frontmost long enough to accept presses on its picker rows (it swallows clicks
+    /// until its window gained focus ~200 ms ago).
+    private var cursorFrontLongEnough: Bool {
+        guard ax.isFrontmost else { return false }
+        guard let since = cursorFrontSince else { return true }
+        return now() - since >= Self.pickerFrontMs
     }
 
     // MARK: Effort: acting
@@ -923,7 +1110,7 @@ final class AppModel: ObservableObject {
             abandonEffort("Cursor fora de foco: esforço não enviado")
             return
         }
-        if drivesCursor, bridge.extensionConnected {
+        if drivesCursor, bridge.extensionReachable {
             bridge.executeFirst(commands: Self.effortCommands) { [weak self] ok, error in
                 guard let self, !ok else { return }
                 // A timeout may still run the command later: pressing the key too would cycle twice.
@@ -943,20 +1130,23 @@ final class AppModel: ObservableObject {
 
     private func attemptDirect(level: Int) {
         guard case .known(let parameter) = effort.support, parameter.values.indices.contains(level),
-              let modelID = currentModelID, let modelName = modelCatalog.model(matching: modelID)?.displayName else {
+              let modelID = currentModelID else {
             trace(.direct(route: "none", detail: "model or parameter unknown: stepping"))
             effort.controller.directFailed()
             return
         }
         let routes = EffortRoutePlan.routes(
             directEnabled: config.effortDirectSelect, bridgeSupportsSetParams: bridge.supportsSetModelParams,
-            setParamsRefused: setParamsRefused, hasSelectedChat: snapshot.selectedAgent != nil, axReachable: ax.isReachable)
-        trace(.direct(route: "plan", detail: "routes=\(routes.map(\.rawValue)) target=\(level)(\(parameter.values[level])) enabled=\(config.effortDirectSelect)"))
+            setParamsRefused: setParamsRefused, hasSelectedChat: selectedAgentID != nil, axReachable: ax.isReachable,
+            axPickerDisabled: pickerHealth.disabled, cursorFrontLongEnough: cursorFrontLongEnough)
+        trace(.direct(route: "plan", detail: "routes=\(routes.map(\.rawValue)) target=\(level)(\(parameter.values[level])) enabled=\(config.effortDirectSelect)"
+                      + " window=\(mirror.windowKind.rawValue) pickerDisabled=\(pickerHealth.disabled) frontLongEnough=\(cursorFrontLongEnough)"))
         directBusy = true
-        runDirect(routes, level: level, parameter: parameter, modelID: modelID, modelName: modelName)
+        runDirect(routes, level: level, parameter: parameter, modelID: modelID, generation: directGeneration)
     }
 
-    private func runDirect(_ routes: [EffortRoute], level: Int, parameter: EffortParameter, modelID: String, modelName: String) {
+    private func runDirect(_ routes: [EffortRoute], level: Int, parameter: EffortParameter, modelID: String, generation: Int) {
+        guard generation == directGeneration else { return }   // the agent or model changed meanwhile
         guard let route = routes.first, route != .step else {
             directBusy = false
             trace(.direct(route: "step", detail: "no direct route worked: one press at a time"))
@@ -970,32 +1160,40 @@ final class AppModel: ObservableObject {
             let params = ModelParams.list(current: lastParameters, effortID: parameter.id, value: parameter.values[level])
             trace(.direct(route: "setParams", detail: "model=\(modelID) params=\(params)"))
             bridge.setModelParams(modelID: modelID, params: params) { [weak self] handled, ok, error in
-                guard let self else { return }
+                guard let self, generation == self.directGeneration else { return }
                 let latency = self.now() - started
                 if !handled {
                     self.setParamsRefused = true
                     self.trace(.direct(route: "setParams", detail: "refused (Agents window), \(latency) ms"))
-                    self.runDirect(rest, level: level, parameter: parameter, modelID: modelID, modelName: modelName)
+                    self.runDirect(rest, level: level, parameter: parameter, modelID: modelID, generation: generation)
                 } else if ok {
-                    self.directDelivered(route: "setParams", latency: latency)
+                    self.directDelivered(route: "setParams", level: level, latency: latency)
                 } else {
                     self.trace(.direct(route: "setParams", detail: "failed (\(error ?? "?")), \(latency) ms"))
-                    self.runDirect(rest, level: level, parameter: parameter, modelID: modelID, modelName: modelName)
+                    self.runDirect(rest, level: level, parameter: parameter, modelID: modelID, generation: generation)
                 }
             }
         case .axPicker:
-            trace(.direct(route: "axPicker", detail: "opening the model picker of '\(modelName)'"))
-            let ax = self.ax
-            axQueue.async { [weak self] in
-                let accepts: (String) -> Bool = { EffortLabel.level(in: $0, modelName: modelName, parameter: parameter) != nil }
-                let outcome = ax.selectEffort(modelName: modelName, parameter: parameter, index: level, accepts: accepts)
+            trace(.direct(route: "axPicker", detail: "driving the model picker menus (no mouse clicks)"))
+            let route = pickerRoute
+            pickerQueue.async { [weak self] in
+                let outcome = route.select(parameter: parameter, index: level)
                 DispatchQueue.main.async {
                     guard let self else { return }
                     for step in outcome.steps { self.trace(.direct(route: "axPicker", detail: step)) }
+                    guard generation == self.directGeneration else {
+                        self.trace(.direct(route: "axPicker", detail: "answer dropped: the agent or model changed while it ran"))
+                        return
+                    }
+                    if outcome.confirmed {
+                        self.pickerHealth.recordSuccess()
+                    } else if self.pickerHealth.recordFailure() {
+                        self.trace(.direct(route: "axPicker", detail: "DISABLED for this session after \(PickerRouteHealth.maxConsecutiveFailures) failures in a row (last: \(outcome.failure ?? "not confirmed by the bar")); restart the app to re-enable"))
+                    }
                     if outcome.ok {
-                        self.directDelivered(route: "axPicker", latency: self.now() - started)
+                        self.directDelivered(route: "axPicker", level: level, latency: self.now() - started)
                     } else {
-                        self.runDirect(rest, level: level, parameter: parameter, modelID: modelID, modelName: modelName)
+                        self.runDirect(rest, level: level, parameter: parameter, modelID: modelID, generation: generation)
                     }
                 }
             }
@@ -1005,11 +1203,16 @@ final class AppModel: ObservableObject {
     }
 
     /// A direct route reported success: now confirm it by watching the label (a mismatch falls to presses).
-    private func directDelivered(route: String, latency: Int64) {
+    private func directDelivered(route: String, level: Int, latency: Int64) {
         directBusy = false
-        trace(.direct(route: route, detail: "delivered in \(latency) ms: waiting for the label to confirm"))
-        effort.controller.directSent(now: now())
-        lastAXReadAt = 0
+        if effort.controller.observed == level {
+            trace(.direct(route: route, detail: "delivered in \(latency) ms: the bar already shows the target"))
+            effort.controller.directConfirmed()
+        } else {
+            trace(.direct(route: route, detail: "delivered in \(latency) ms: waiting for the bar to confirm"))
+            effort.controller.directSent(now: now())
+            observer.requestRead("direct-delivered")
+        }
     }
 
     /// Presses that were not sent never move the tracker.
@@ -1047,8 +1250,8 @@ final class AppModel: ObservableObject {
 
     private func setCurrentModel(_ id: String) {
         guard id != currentModelID else { return }
+        if effort.controller.isLooping, directBusy { cancelDirect() }
         currentModelID = id
-        ax.invalidateModelButton()
         refreshEffortSupport()
     }
 
@@ -1133,7 +1336,7 @@ final class AppModel: ObservableObject {
             bridge.classicWindow("classicCycleMode") { [weak self] handled, ok in
                 guard let self else { return }
                 switch ClassicWindowBridge.outcome(handled: handled, ok: ok) {
-                case .done: self.scheduleModeRefresh(changedFrom: previous)
+                case .done: self.afterModeChange(previous: previous)
                 case .failed:
                     self.note("Não consegui trocar o modo na janela clássica")
                     self.beep(400, 80)
@@ -1146,16 +1349,26 @@ final class AppModel: ObservableObject {
     }
 
     private func stepModeDefault(previous: CursorMode?, next: CursorMode) {
-        if bridge.extensionConnected, !next.commands.isEmpty {
+        if bridge.extensionReachable, !next.commands.isEmpty {
             bridge.executeFirst(commands: next.commands) { [weak self] ok, _ in
                 guard let self else { return }
                 if !ok { self.run(self.config.cycleMode) }
-                self.scheduleModeRefresh(changedFrom: previous)
+                self.afterModeChange(previous: previous)
             }
         } else {
             run(config.cycleMode)
-            scheduleModeRefresh(changedFrom: previous)
+            afterModeChange(previous: previous)
         }
+    }
+
+    /// With the bar observable the screen reports the new mode within milliseconds: nothing to poll.
+    /// Only without a live bar reading does the old database refresh chain still run.
+    private func afterModeChange(previous: CursorMode?) {
+        pendingAction = ("mode step", now())
+        observer.noteActivity()
+        observer.requestRead("mode-action")
+        guard !mirror.isBarFresh(now: now()) else { return }
+        scheduleModeRefresh(changedFrom: previous)
     }
 
     private func scheduleModeRefresh(changedFrom previous: CursorMode?) {
@@ -1169,7 +1382,7 @@ final class AppModel: ObservableObject {
 
     /// Reads the focused conversation's mode from Cursor's database, retrying while it still equals `previous`.
     private func refreshMode(changedFrom previous: CursorMode?, attempts: Int, flash: Bool) {
-        guard let id = snapshot.selectedAgent else { return }
+        guard let id = selectedAgentID else { return }
         let store = self.store
         storeQueue.async { [weak self] in
             let mode = store.mode(ofConversation: id)
@@ -1181,30 +1394,33 @@ final class AppModel: ObservableObject {
                     }
                     return
                 }
-                self.adopt(mode: mode, flash: flash)
+                guard let mode else { return }
+                let change = self.mirror.apply(database: DatabaseMirrorReading(modeID: mode.id), now: self.now())
+                self.applyMirror(change, fromBar: false, now: self.now())
             }
         }
     }
 
-    /// While Cursor is in front and the knob is idle, mirrors the model, mode and effort Cursor really has.
+    /// Database reconciler (slow, low confidence): only used while the composer bar is not being read.
     private func syncWithCursor(now t: Int64, force: Bool = false) {
         lastLiveSyncAt = t
-        guard drivesCursor, force || t - lastInputAt >= Self.liveSyncQuietMs, let id = snapshot.selectedAgent else { return }
+        guard drivesCursor, force || t - lastInputAt >= Self.liveSyncQuietMs, let id = selectedAgentID else { return }
         let store = self.store
+        let catalog = modelCatalog.catalog
         storeQueue.async { [weak self] in
-            let sampledAt = Self.clockMs()
             let live = store.liveState(ofConversation: id)
             DispatchQueue.main.async {
-                guard let self, force || self.now() - self.lastInputAt >= Self.liveSyncQuietMs else { return }
-                self.adopt(mode: live.mode, flash: false)
-                self.adopt(modelID: live.modelID)
-                self.adopt(parameters: live.parameters, modelID: live.modelID, sampledAt: sampledAt)
+                guard let self, self.mirror.agentID == nil || self.mirror.agentID == id else { return }
+                let reading = DatabaseMirrorReading.make(modeID: live.mode?.id, modelID: live.modelID,
+                                                         parameters: live.parameters, catalog: catalog)
+                if !live.parameters.isEmpty { self.lastParameters = live.parameters }
+                let change = self.mirror.apply(database: reading, now: self.now())
+                self.applyMirror(change, fromBar: false, now: self.now())
             }
         }
     }
 
-    private func adopt(modelID: String?) {
-        guard let modelID else { return }
+    private func adopt(modelID: String) {
         setCurrentModel(modelID)
         // Variant ids (-thinking, -max, -low…) still map to the base model in the knob list.
         guard let i = ModelIDMatcher.index(of: modelID, in: config.models.map { $0.id ?? "" }),
@@ -1214,35 +1430,6 @@ final class AppModel: ObservableObject {
         flashRing(rgb: config.models[i].rgb, ms: Self.effortRingMs)
     }
 
-    /// The level Cursor reports for the current conversation, as an index into the parameter's values:
-    /// nil = unreadable (or the reading is about another model), `EffortController.unset` = no stored value.
-    private func effortReading(parameters: [String: String], modelID: String?) -> Int? {
-        guard case .known(let parameter) = effort.support, let modelID,
-              modelCatalog.model(matching: modelID)?.effort?.id == parameter.id else { return nil }
-        guard let value = parameters[parameter.id] else { return EffortController.unset }
-        return parameter.index(of: value)
-    }
-
-    /// A database reading: low-confidence. It is only used while the composer's label cannot be read.
-    private func adopt(parameters: [String: String], modelID: String?, sampledAt: Int64) {
-        guard case .known = effort.support else { return }
-        if !parameters.isEmpty, modelCatalog.model(matching: modelID)?.id == modelCatalog.model(matching: currentModelID)?.id {
-            lastParameters = parameters
-        }
-        let t = now()
-        guard t - lastAXLevelAt >= Self.axFreshMs else { return }   // the label is fresh: it is the truth
-        setEffortSource(.database)
-        let before = effort.levelIndex
-        let reading = effortReading(parameters: parameters, modelID: modelID)
-        let observation = effort.controller.observe(reading, now: t, source: .database)
-        let key = "db:\(reading.map(String.init) ?? "nil")"
-        if effort.controller.isBusy || key != lastAXTraceKey {
-            lastAXTraceKey = key
-            trace(.observe(source: "db", raw: reading, detail: "low confidence; \(Self.traceName(of: observation))"))
-        }
-        handle(observation, before: before)
-    }
-
     private static func traceName(of observation: EffortController.Observation) -> String {
         switch observation {
         case .unreadable: return "unreadable"
@@ -1250,33 +1437,6 @@ final class AppModel: ObservableObject {
         case .adopted(let level): return "adopted=\(level)"
         case .changed(let from, let to, let latency): return "changed \(from)->\(to) in \(latency) ms"
         }
-    }
-
-    private func adopt(mode reading: CursorMode?, flash: Bool) {
-        guard let reading else { return }
-        modeGuard.observe(reading.id, now: now())
-        guard let shownID = modeGuard.value, shownID != currentMode?.id else { return }
-        let shown = CursorMode.named(shownID)
-        let sameConversation = currentMode != nil
-        currentMode = shown
-        lightsDirty = true
-        guard flash || sameConversation else { return }
-        flashRing(rgb: config.ringColors.mode(shown.id), ms: 1500)
-        note("Modo: \(shown.label)")
-    }
-
-    /// A different conversation is selected: drop what was read for the previous one.
-    private func conversationChanged() {
-        trace(.note("conversation changed: effort state forgotten"))
-        modeGuard.reset()
-        effort.forgetLevel()
-        ax.invalidateModelButton()
-        directBusy = false
-        setParamsRefused = false
-        lastParameters = [:]
-        currentMode = nil
-        effortChanged(flash: false)
-        lightsDirty = true
     }
 
     // MARK: - Joystick
