@@ -23,6 +23,21 @@ public enum MenuPanelPlacement {
         return CGRect(x: left.rounded(), y: (top - height).rounded(), width: width.rounded(), height: height.rounded())
     }
 
+    /// The anchor to hang the panel from. With a menu bar on every display, the status item's button window
+    /// can report the item on another display than the one clicked; the click (mouse location) decides. When
+    /// the mouse is on another screen than the button frame, the item is assumed at the mouse's x, at the same
+    /// distance below the top of the clicked screen. `screens` are full screen frames.
+    public static func anchor(button: CGRect, mouse: CGPoint, screens: [CGRect]) -> CGRect {
+        func screenOf(_ p: CGPoint) -> Int? {
+            screens.firstIndex { $0.minX <= p.x && p.x <= $0.maxX && $0.minY <= p.y && p.y <= $0.maxY }
+        }
+        guard let clicked = screenOf(mouse), let shown = screenIndex(for: button, screens: screens),
+              clicked != shown else { return button }
+        let belowTop = screens[shown].maxY - button.minY
+        return CGRect(x: mouse.x - button.width / 2, y: screens[clicked].maxY - belowTop,
+                      width: button.width, height: button.height)
+    }
+
     /// The screen (index into `screens`, as full frames) the anchor lies on: the one containing its centre,
     /// else the one it overlaps most, else the first.
     public static func screenIndex(for anchor: CGRect, screens: [CGRect]) -> Int? {

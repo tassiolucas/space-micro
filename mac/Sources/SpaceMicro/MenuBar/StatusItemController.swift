@@ -19,6 +19,8 @@ final class StatusItemController: NSObject {
     private var monitors: [Any] = []
     private var resignObserver: NSObjectProtocol?
     private var closedAt = Date.distantPast
+    /// The content size the panel was last placed for (a resize that does not change it is ignored).
+    private var placedSize: NSSize?
     private var cancellables: Set<AnyCancellable> = []
 
     init(model: AppModel) {
@@ -52,8 +54,11 @@ final class StatusItemController: NSObject {
     func open() {
         guard let button = statusItem.button, let buttonWindow = button.window else { return }
         let panel = self.panel ?? makePanel()
-        anchor = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
-        anchorScreen = buttonWindow.screen ?? screen(containing: anchor)
+        let buttonFrame = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        // With a menu bar on every display, the click tells which display's item was used.
+        anchor = MenuPanelPlacement.anchor(button: buttonFrame, mouse: NSEvent.mouseLocation, screens: NSScreen.screens.map(\.frame))
+        anchorScreen = screen(containing: anchor) ?? buttonWindow.screen
+        placedSize = nil
         place(panel)
         panel.makeKeyAndOrderFront(nil)
         button.highlight(true)
@@ -75,8 +80,8 @@ final class StatusItemController: NSObject {
         view.wantsLayer = true
         view.layer?.cornerRadius = 12
         view.layer?.masksToBounds = true
-        view.onFittingSizeChange = { [weak self] _ in
-            guard let self, let panel = self.panel, panel.isVisible else { return }
+        view.onFittingSizeChange = { [weak self] size in
+            guard let self, let panel = self.panel, panel.isVisible, size != self.placedSize else { return }
             self.place(panel)
         }
         let panel = MenuPanelWindow()
@@ -89,7 +94,9 @@ final class StatusItemController: NSObject {
     /// Sizes the panel to its content and hangs it under the status item.
     private func place(_ panel: NSPanel) {
         guard let hosting, let screen = anchorScreen ?? screen(containing: anchor) else { return }
-        let frame = MenuPanelPlacement.frame(anchor: anchor, content: hosting.fittingSize, visibleFrame: screen.visibleFrame)
+        let content = hosting.fittingSize
+        placedSize = content
+        let frame = MenuPanelPlacement.frame(anchor: anchor, content: content, visibleFrame: screen.visibleFrame)
         panel.setFrame(frame, display: true)
     }
 

@@ -51,4 +51,24 @@ final class MenuPanelPlacementTests: XCTestCase {
         XCTAssertEqual(MenuPanelPlacement.screenIndex(for: CGRect(x: 100, y: 949, width: 24, height: 33), screens: screens), 0)
         XCTAssertNil(MenuPanelPlacement.screenIndex(for: .zero, screens: []))
     }
+
+    func testTheClickedDisplayWinsWhenTheButtonReportsAnotherOne() {
+        let mainFull = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let screens = [mainFull, secondFull]
+        let reported = CGRect(x: 1200, y: 949, width: 24, height: 33)   // the item on the main display
+        let a = MenuPanelPlacement.anchor(button: reported, mouse: CGPoint(x: 3100, y: 1070), screens: screens)
+        XCTAssertEqual(MenuPanelPlacement.screenIndex(for: a, screens: screens), 1)
+        XCTAssertEqual(a.midX, 3100, accuracy: 0.5)
+        XCTAssertEqual(a.minY, secondFull.maxY - 33)
+        XCTAssertEqual(a.size, reported.size)
+    }
+
+    func testAClickOnTheButtonsOwnDisplayKeepsTheButtonFrame() {
+        let screens = [CGRect(x: 0, y: 0, width: 1512, height: 982), secondFull]
+        let button = CGRect(x: 3000, y: 1055, width: 24, height: 25)
+        XCTAssertEqual(MenuPanelPlacement.anchor(button: button, mouse: CGPoint(x: 3010, y: 1080), screens: screens), button,
+                       "the top edge of the screen counts as on it")
+        XCTAssertEqual(MenuPanelPlacement.anchor(button: button, mouse: CGPoint(x: -500, y: -500), screens: screens), button,
+                       "a mouse off every screen changes nothing")
+    }
 }
