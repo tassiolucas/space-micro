@@ -30,14 +30,15 @@ struct ProfileSegmented: View {
 
     private func label(_ item: Item) -> some View {
         HStack(spacing: compact ? 5 : 7) {
-            Text("\(item.number)").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+            // Badge text inverts with the badge (ink is near-white in dark mode, so white text would vanish).
+            Text("\(item.number)").font(.system(size: 10, weight: .bold)).foregroundStyle(PlasterTheme.plaster0)
                 .frame(width: 16, height: 16)
                 .background(Circle().fill(item.selected ? PlasterTheme.ink : PlasterTheme.ink3))
             Text(item.name).fontWeight(.medium).lineLimit(1).truncationMode(.tail)
             if item.activeOnDevice {
                 Circle().fill(PlasterTheme.ok).frame(width: 6, height: 6)
                     .overlay(Circle().stroke(PlasterTheme.ok.opacity(0.25), lineWidth: 3))
-                    .accessibilityLabel("Ativo no teclado")
+                    .accessibilityLabel(MenuBarStrings.activeOnKeyboard)
             }
         }
         .font(compact ? .callout : .body)
