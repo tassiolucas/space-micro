@@ -306,7 +306,7 @@ final class AppModel: ObservableObject {
         store.setPath(ide.dbPath)
         guard changed else { return }
         trace(.note("IDE resolved: \(ide.summary)"))
-        syncEvent(.ide, "\(ide.resolved.name) pid=\(ide.pid.map { String($0) } ?? "-") db=\(ide.dbFound ? "ok" : "missing")")
+        syncEvent(.ide, "\(ide.resolved.name) pid=\(IDELocator.pidText(ide.pid)) db=\(ide.dbFound ? "ok" : "missing")")
         observer.requestRelocate("ide-resolved")
         if dbChanged {
             lastSnapshotAt = 0

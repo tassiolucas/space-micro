@@ -48,12 +48,18 @@ final class IDELocator {
 
     /// One line for the trace.
     var summary: String {
-        "\(resolved.name) bundle=\(resolved.bundleID) pid=\(resolved.pid.map { String($0) } ?? "-") reason=\(resolved.reason.rawValue)"
-            + " db=\(dbPath) found=\(dbFound)"
+        let parts = [resolved.name, "bundle=" + resolved.bundleID, "pid=" + Self.pidText(resolved.pid),
+                     "reason=" + resolved.reason.rawValue, "db=" + dbPath, "found=" + (dbFound ? "yes" : "no")]
+        return parts.joined(separator: " ")
+    }
+
+    static func pidText(_ pid: Int32?) -> String {
+        guard let pid else { return "-" }
+        return String(pid)
     }
 
     private static func identity(_ r: ResolvedIDE) -> String {
-        "\(r.bundleID)|\(r.name)|\(r.pid.map { String($0) } ?? "-")|\(r.reason.rawValue)"
+        [r.bundleID, r.name, pidText(r.pid), r.reason.rawValue].joined(separator: "|")
     }
 
     /// product.json of a bundle, cached.
