@@ -19,19 +19,23 @@ public enum ObservationSource: String, Equatable, Sendable {
 /// - after a press (or a direct selection) it waits until the observed value CHANGES, up to a
 ///   timeout, then decides again from what it sees: a lost press is retried, a double-effect press
 ///   is corrected, nothing stays offset;
+/// - blind stop: after `blindStopPresses` consecutive presses without any observed change the run
+///   stops and the observed level is adopted (a label that cannot be read must never make the
+///   controller keep pressing);
 /// - at most `2 x levels` presses per run, then the observed level is adopted and the run ends;
-/// - new detents only move the target; with only the database to observe (low confidence) presses
-///   are at least `dbMinGapMs` apart and a stale database reading is ignored right after a run.
+/// - new detents only move the target. The database is low confidence and NEVER drives presses one at
+///   a time: with only the database to observe, the forward distance is computed once and sent as a
+///   single unverified burst (`.blind`), and a stale database reading is ignored right after a run.
 ///
 /// Levels are 0-based indices into the parameter values; `unset` (-1) means Cursor has no stored
 /// value (its next press goes to the first level). Pure logic: all time comes in as `now` (ms).
 public struct EffortController: Equatable, Sendable {
     public static let unset = -1
-    public static let coalesceMs: Int64 = 200
-    public static let axChangeTimeoutMs: Int64 = 700
-    public static let dbChangeTimeoutMs: Int64 = 1500
-    public static let dbMinGapMs: Int64 = 150
-    public static let axDirectTimeoutMs: Int64 = 1200
+    public static let coalesceMs: Int64 = 80
+    public static let axChangeTimeoutMs: Int64 = 400
+    /// Consecutive presses without an observed change before the run stops (blind stop).
+    public static let blindStopPresses = 2
+    public static let axDirectTimeoutMs: Int64 = 500
     public static let dbDirectTimeoutMs: Int64 = 2500
     public static let dbQuietMs: Int64 = 1500
     public static let unknownTimeoutMs: Int64 = 2500
@@ -66,6 +70,11 @@ public struct EffortController: Equatable, Sendable {
         case finished(level: Int, unverified: Bool)
         /// Too many presses without reaching the target: this observed level is adopted.
         case gaveUp(level: Int)
+        /// Only the database is available: send exactly `count` forward cycles once, then call
+        /// `blindSent`. Nothing is verified and nothing is retried.
+        case blind(count: Int)
+        /// `blindStopPresses` presses in a row changed nothing: stopped, this observed level adopted.
+        case blindStop(level: Int)
     }
 
     public enum Tick: Equatable, Sendable { case none, unknownGaveUp }
@@ -90,8 +99,8 @@ public struct EffortController: Equatable, Sendable {
     private var directTried = false
     private var awaiting: Awaiting?
     private var pendingSteps = 0
+    private var noChangeStreak = 0
     private var lastDetentAt: Int64 = -1_000_000
-    private var lastPressAt: Int64 = -1_000_000
     private var quietUntil: Int64 = 0
     /// No readings exist (unknown model): presses move a local counter and nothing is verified.
     private var openLoop = false
@@ -103,6 +112,7 @@ public struct EffortController: Equatable, Sendable {
     public var applied: Int? { observed }
     public var inFlight: Int { awaiting == nil ? 0 : 1 }
     public var retries: Int { presses }
+    public var consecutiveNoChange: Int { noChangeStreak }
     public var isLooping: Bool { target != nil }
     public var isBusy: Bool { target != nil || awaiting != nil || pendingSteps != 0 }
 
@@ -140,8 +150,12 @@ public struct EffortController: Equatable, Sendable {
 
     private mutating func startRun() {
         presses = 0
+        noChangeStreak = 0
         directTried = false
     }
+
+    /// The bar has not been readable for a while: what is observed now comes from the database.
+    public mutating func degradeToDatabase() { source = .database }
 
     /// A reading of Cursor's level: nil = unreadable, `unset` = readable but no stored value.
     @discardableResult
@@ -151,6 +165,7 @@ public struct EffortController: Equatable, Sendable {
         self.source = source
         let previous = observed
         observed = r
+        if previous != r { noChangeStreak = 0 }
         if let w = awaiting {
             guard r != w.baseline else { return .unchanged }
             awaiting = nil
@@ -181,21 +196,39 @@ public struct EffortController: Equatable, Sendable {
                 observed = t
                 return finish(level: t, unverified: true, now: now)
             }
+            if w.kind == .press { noChangeStreak += 1 }
         }
         if current == t { return finish(level: current, unverified: false, now: now) }
+        if noChangeStreak >= Self.blindStopPresses {
+            endRun(now: now)
+            return .blindStop(level: current)
+        }
         if directAllowed, !directTried { return .direct(t) }
         if presses >= maxPresses {
             endRun(now: now)
             return .gaveUp(level: current)
         }
-        if source == .database, now - lastPressAt < Self.dbMinGapMs { return .none }
+        if source == .database, !openLoop { return .blind(count: forwardDistance(from: current, to: t)) }
         return .press
+    }
+
+    /// Forward cycles from `current` to `target` (wrapping; from `unset` the first press lands on level 0).
+    func forwardDistance(from current: Int, to target: Int) -> Int {
+        guard levels > 0 else { return 0 }
+        if current < 0 { return target + 1 }
+        return (target - current + levels) % levels
+    }
+
+    /// The blind burst was sent: the run ends and the target is shown, unverified.
+    public mutating func blindSent(now: Int64) {
+        if let t = target { observed = t }
+        endRun(now: now)
     }
 
     private func timeout(for kind: Wait) -> Int64 {
         switch (kind, source) {
         case (.press, .accessibility): return Self.axChangeTimeoutMs
-        case (.press, .database): return Self.dbChangeTimeoutMs
+        case (.press, .database): return Self.axChangeTimeoutMs
         case (.direct, .accessibility): return Self.axDirectTimeoutMs
         case (.direct, .database): return Self.dbDirectTimeoutMs
         }
@@ -209,6 +242,7 @@ public struct EffortController: Equatable, Sendable {
     private mutating func endRun(now: Int64) {
         target = nil
         presses = 0
+        noChangeStreak = 0
         directTried = false
         awaiting = nil
         quietUntil = now + Self.dbQuietMs
@@ -217,7 +251,6 @@ public struct EffortController: Equatable, Sendable {
     /// One forward cycle was sent: wait until the observed level changes.
     public mutating func pressSent(now: Int64) {
         presses += 1
-        lastPressAt = now
         guard let current = observed else { return }
         if openLoop {
             observed = advance(current)
@@ -239,6 +272,12 @@ public struct EffortController: Equatable, Sendable {
         awaiting = Awaiting(kind: .direct, baseline: current, at: now)
     }
 
+    /// A direct route delivered and the observed level already equals the target: nothing to wait for.
+    public mutating func directConfirmed() {
+        directTried = true
+        awaiting = nil
+    }
+
     /// Every direct route failed: continue with presses.
     public mutating func directFailed() {
         directTried = true
@@ -251,6 +290,7 @@ public struct EffortController: Equatable, Sendable {
         awaiting = nil
         pendingSteps = 0
         presses = 0
+        noChangeStreak = 0
         directTried = false
     }
 

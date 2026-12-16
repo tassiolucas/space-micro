@@ -63,6 +63,61 @@ final class CursorStore {
         }
     }
 
+    /// Result of the fast selected-agent read.
+    enum SelectedAgentRead: Equatable {
+        /// The key was read: the selected agent id, or nil when none is stored.
+        case value(String?)
+        /// The database could not be read this time: keep what is known.
+        case unavailable
+    }
+
+    private let fastLock = NSLock()
+    private var fastDB: OpaquePointer?
+    private var fastStatement: OpaquePointer?
+
+    deinit { closeFastConnection() }
+
+    /// Cheap single-key read of `cursor/glass.selectedAgent` (stored synchronously by Cursor, so it
+    /// follows an agent switch almost at once): one prepared statement on a reused read-only connection.
+    /// Safe to call from any queue.
+    func selectedAgent() -> SelectedAgentRead {
+        fastLock.lock()
+        defer { fastLock.unlock() }
+        if fastDB == nil { openFastConnection() }
+        guard let statement = fastStatement else { return .unavailable }
+        sqlite3_reset(statement)
+        let rc = sqlite3_step(statement)
+        var raw: String?
+        if rc == SQLITE_ROW { raw = text(statement, 0) }
+        sqlite3_reset(statement)
+        if rc != SQLITE_ROW, rc != SQLITE_DONE {   // e.g. SQLITE_BUSY: reopen next time
+            closeFastConnection()
+            return .unavailable
+        }
+        return .value(SelectedAgentValue.normalize(raw))
+    }
+
+    private func openFastConnection() {
+        guard let db = try? openReadOnly() else { return }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT value FROM ItemTable WHERE key = ?", -1, &statement, nil) == SQLITE_OK,
+              let statement else {
+            sqlite3_finalize(statement)
+            sqlite3_close(db)
+            return
+        }
+        sqlite3_bind_text(statement, 1, Self.selectedAgentKey, -1, transient)
+        fastDB = db
+        fastStatement = statement
+    }
+
+    private func closeFastConnection() {
+        if let statement = fastStatement { sqlite3_finalize(statement) }
+        if let db = fastDB { sqlite3_close(db) }
+        fastStatement = nil
+        fastDB = nil
+    }
+
     /// Models enabled in Cursor's Models page. Nil when the database or the key is unavailable.
     func modelSettings() -> CursorModelSettings? {
         guard let db = try? openReadOnly() else { return nil }

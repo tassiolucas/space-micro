@@ -96,12 +96,15 @@ public enum EffortRoute: String, Equatable, Sendable {
 public enum EffortRoutePlan {
     /// Direct routes first, always ending with `.step`. `setParamsRefused` is learned from a bridge
     /// answer of `handled: false` (the Agents window); the command would create a new agent there.
+    /// `axPickerDisabled`: the picker route failed twice in a row and is off for the session.
+    /// `cursorFrontLongEnough`: Cursor has been frontmost long enough to accept presses on its rows.
     public static func routes(directEnabled: Bool, bridgeSupportsSetParams: Bool, setParamsRefused: Bool,
-                              hasSelectedChat: Bool, axReachable: Bool) -> [EffortRoute] {
+                              hasSelectedChat: Bool, axReachable: Bool, axPickerDisabled: Bool = false,
+                              cursorFrontLongEnough: Bool = true) -> [EffortRoute] {
         guard directEnabled else { return [.step] }
         var out: [EffortRoute] = []
         if bridgeSupportsSetParams, !setParamsRefused, hasSelectedChat { out.append(.setParams) }
-        if axReachable { out.append(.axPicker) }
+        if axReachable, !axPickerDisabled, cursorFrontLongEnough { out.append(.axPicker) }
         out.append(.step)
         return out
     }
