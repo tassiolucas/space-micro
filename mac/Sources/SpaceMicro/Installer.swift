@@ -1,4 +1,5 @@
 import Foundation
+import SMCore
 
 enum Paths {
     static let support = FileManager.default.homeDirectoryForCurrentUser
@@ -17,7 +18,7 @@ enum Paths {
 
 /// Instala o script e as entradas em ~/.cursor/hooks.json sem apagar hooks que você já tenha.
 enum HookInstaller {
-    static let events = ["sessionStart", "beforeSubmitPrompt", "preToolUse", "postToolUse", "afterAgentResponse", "stop", "sessionEnd"]
+    static let events = CursorHookEvents.installed
     static let marker = "space-micro-hook.sh"
 
     static let script = """

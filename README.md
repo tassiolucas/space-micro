@@ -129,9 +129,9 @@ No menu do app: **Permitir Acessibilidade…** e aceite o pedido de **Monitorame
 No menu do app: **Diagnóstico > Instalar hooks**. Isso:
 
 - grava `~/.cursor/hooks/space-micro-hook.sh` (executável; repassa o evento ao `bridge.sock` com `nc -U`, nunca bloqueia nem altera o agente);
-- registra o script em `~/.cursor/hooks.json` para `sessionStart`, `beforeSubmitPrompt`, `preToolUse`, `postToolUse`, `afterAgentResponse`, `stop` e `sessionEnd`, **sem apagar** hooks seus; antes da primeira alteração guarda `~/.cursor/hooks.json.bak-space-micro`.
+- registra o script em `~/.cursor/hooks.json` para `sessionStart`, `beforeSubmitPrompt`, `afterAgentThought`, `preToolUse`, `postToolUse`, `afterFileEdit`, `afterAgentResponse`, `stop` e `sessionEnd`, **sem apagar** hooks seus; antes da primeira alteração guarda `~/.cursor/hooks.json.bak-space-micro`.
 
-**Como verificar:** `grep -c space-micro-hook ~/.cursor/hooks.json` (esperado: 7) e `test -x ~/.cursor/hooks/space-micro-hook.sh && echo ok`; o item do menu passa a dizer "Reinstalar hooks". Funcional: mandar um prompt a um agente vinculado deixa o LED dele azul pulsando e, ao terminar, verde (não confirmado em hardware, ver [limitações](#limitações-e-itens-não-verificados)).
+**Como verificar:** `grep -c space-micro-hook ~/.cursor/hooks.json` (esperado: 9; uma instalação antiga com 7 aparece como "Instalar hooks" de novo: reinstale) e `test -x ~/.cursor/hooks/space-micro-hook.sh && echo ok`; o item do menu passa a dizer "Reinstalar hooks". Funcional: mandar um prompt a um agente vinculado deixa o LED dele azul pulsando já no envio (enquanto o modelo pensa) e, ao terminar, verde (não confirmado em hardware, ver [limitações](#limitações-e-itens-não-verificados)).
 
 ### 8. Instalar a extensão ponte no Cursor
 
@@ -208,7 +208,7 @@ Remova também as entradas `ctrl+alt+shift+e/m/b/p` do `keybindings.json` do Cur
 - [ ] `build-app.sh` com `SIGN_IDENTITY` real; `codesign -dv` mostra `dev.tassio.spacemicro` e o certificado
 - [ ] App copiado para `~/Applications` e aberto (ícone na barra de menus)
 - [ ] Acessibilidade e Monitoramento de Entrada concedidos
-- [ ] Hooks instalados (7 entradas em `~/.cursor/hooks.json`)
+- [ ] Hooks instalados (9 entradas em `~/.cursor/hooks.json`)
 - [ ] Extensão 0.3.0 instalada, janela do Cursor recarregada, status bar `SM` conectado
 - [ ] 8 atalhos `ctrl+alt+shift+e/m/b/p` no `keybindings.json` sem apagar os existentes
 - [ ] Teclado conectado (USB ou Bluetooth); teste de [Uso](#uso) (knob, ⚡/modo, tecla de agente)
@@ -249,7 +249,7 @@ Mapa padrão do perfil "Cursor" (conforme `mac/Sources/SMCore/Profile.swift`; tu
 | Touch segurado ≥ 1,5 s (sem usar mais nada) | Troca o perfil 1 → 2 → 3 → 1; o anel da base pisca N vezes (branco, ciano, magenta). Vale com e sem app. |
 | Touch segurado ≥ 8 s (sem usar mais nada) | Apaga o pareamento Bluetooth |
 
-Perfis 1–3: cada um tem nome, mapa de teclas, joystick, cor do anel e a **IDE** que controla (menu "IDE" da janela de configuração; só o Cursor tem controle completo; veja [Outras IDEs](#outras-ides-protocolo-e-desenvolvimento)). Com a IDE do perfil fora de foco, o app a traz para a frente antes do atalho.
+Perfis 1–3: cada um tem nome, mapa de teclas, joystick e a **IDE** que controla (menu "IDE" da janela de configuração; só o Cursor tem controle completo; veja [Outras IDEs](#outras-ides-protocolo-e-desenvolvimento)). O anel não tem cor por perfil: mostra sempre a cor do esforço atual. Com a IDE do perfil fora de foco, o app a traz para a frente antes do atalho.
 
 Com o Cursor aberto e o teclado parado, o app **espelha** o modelo, o modo e o esforço reais da conversa selecionada (lidos do banco): se você trocar pelo mouse, o aparelho acompanha.
 
@@ -275,7 +275,7 @@ Com o app fechado (ou ~3 s sem heartbeat) o teclado é um HID comum. **Mod** = C
 |---|---|
 | Teclas de agente (status vindo dos hooks) | azul pulsando = rodando; amarelo pulsando = pergunta do agente; amarelo fixo = plano pronto; verde pulsando devagar = terminou (não visto); verde fraco = visto; vermelho pulsando rápido = erro; branco fraco = parado; apagado = sem conversa vinculada. As cores são editáveis. |
 | ⚡ | cor do modo atual (no mapa padrão) ou do esforço (se a tecla for configurada como esforço): rampa azul → verde → amarelo → laranja → vermelho |
-| Anel da base | sempre a cor do **esforço** atual (none cinza, minimal ciano, low azul, medium verde, high amarelo, xhigh laranja, max vermelho), com transição suave (~0,3 s) ao trocar de nível; ao trocar de **modo** pisca ~1,5 s na cor do modo (Agent verde, Plan azul, Ask amarelo, Multitask roxo, Debug vermelho). Uma cor fixa por perfil sobrescreve. |
+| Anel da base | sempre a cor do **esforço** atual (none cinza, minimal ciano, low azul, medium verde, high amarelo, xhigh laranja, max vermelho), com transição suave (~0,3 s) ao trocar de nível; ao trocar de **modo** pisca ~1,5 s na cor do modo (Agent verde, Plan azul, Ask amarelo, Multitask roxo, Debug vermelho). Não há cor fixa por perfil. |
 | Demais teclas de comando | apagadas (só acendem se o perfil der cor) |
 
 ### Janela de configuração

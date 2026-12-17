@@ -376,7 +376,7 @@ final class AppModel: ObservableObject {
     /// Live effort for the status strip: 0-based level and number of levels.
     var effortLevel: (index: Int?, count: Int?) { (effort.levelIndex, effort.levelCount) }
     var effortRGB: UInt32? {
-        effort.currentValue.flatMap { config.ringColors.effort($0, model: catalogModelID) } ?? effort.rgb
+        config.ringColors.effortRGB(of: effort, model: catalogModelID)
     }
     /// Configured colour of every level of the model's effort (index = level), for the status strip.
     var effortLevelColors: [UInt32] {

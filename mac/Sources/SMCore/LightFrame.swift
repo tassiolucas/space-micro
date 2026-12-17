@@ -87,7 +87,7 @@ public enum LightFrameBuilder {
         if let slot = s.bindingSlot, agents.indices.contains(slot) { agents[slot] = bindArmed }
         let commands = KeyLights.lights(profile: s.profile, effortRGB: s.effortRGB, modeRGB: s.modeRGB)
         let ring = s.ringFlashRGB.map { LightSpec(rgb: $0, brightness: 1.0) }
-            ?? KeyLights.ring(profile: s.profile, effortRGB: s.effortRGB)
+            ?? KeyLights.ring(effortRGB: s.effortRGB)
         return LightFrame(agents: agents, commands: commands, ring: ring)
     }
 }
