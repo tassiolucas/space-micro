@@ -24,6 +24,23 @@ final class HIDKeyboard {
 
     private(set) var info: Info?
 
+    /// Output reports are synchronous (a full light frame is ~10 reports, each waiting for the link over
+    /// Bluetooth), so they go out on this queue, never on the main thread. `outbox` coalesces light messages.
+    private let sendQueue = DispatchQueue(label: "space-micro.hid-out", qos: .userInitiated)
+    private let outLock = NSLock()
+    private var outbox = DeviceOutbox()
+    private var draining = false
+    /// The device the send queue writes to (set on the main thread, read on the send queue).
+    private var sendDevice: IOHIDDevice?
+    /// How long each message took to write (ms), reported on the send queue.
+    var onSent: ((Double) -> Void)?
+
+    /// Messages waiting and messages replaced by newer ones so far.
+    var outboxStats: (pending: Int, coalesced: Int) {
+        outLock.lock(); defer { outLock.unlock() }
+        return (outbox.count, outbox.coalesced)
+    }
+
     deinit { buffer.deallocate() }
 
     func start() {
@@ -41,10 +58,37 @@ final class HIDKeyboard {
         if result == kIOReturnNotPermitted { onPermissionProblem?() }
     }
 
-    /// Envia uma mensagem JSON (quebrada em reports de 63 bytes).
+    /// Queues a JSON message (split into 63-byte reports on the send queue). Returns false without a device.
     @discardableResult
     func send(_ json: String) -> Bool {
-        guard let device = current else { return false }
+        guard current != nil else { return false }
+        outLock.lock()
+        outbox.enqueue(json)
+        let startDrain = !draining
+        draining = true
+        outLock.unlock()
+        if startDrain { sendQueue.async { [weak self] in self?.drain() } }
+        return true
+    }
+
+    /// Send queue: writes pending messages one by one until the outbox is empty.
+    private func drain() {
+        while true {
+            outLock.lock()
+            guard let device = sendDevice, let json = outbox.pop() else {
+                draining = false
+                outLock.unlock()
+                return
+            }
+            outLock.unlock()
+            let started = DispatchTime.now().uptimeNanoseconds
+            Self.write(json, to: device)
+            onSent?(Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)
+        }
+    }
+
+    @discardableResult
+    private static func write(_ json: String, to device: IOHIDDevice) -> Bool {
         for fragment in Wire.fragments(json) {
             var report = [Wire.reportID] + fragment  // macOS: report ID no 1º byte
             let r = report.withUnsafeMutableBufferPointer { ptr in
@@ -53,6 +97,14 @@ final class HIDKeyboard {
             if r != kIOReturnSuccess { return false }
         }
         return true
+    }
+
+    /// The send queue writes to `device` from now on; pending messages of another device are dropped.
+    private func setSendDevice(_ device: IOHIDDevice?) {
+        outLock.lock()
+        if sendDevice !== device { outbox.removeAll() }
+        sendDevice = device
+        outLock.unlock()
     }
 
     // MARK: - Dispositivos
@@ -77,7 +129,10 @@ final class HIDKeyboard {
 
     private func removed(_ device: IOHIDDevice) {
         devices.removeAll { $0 === device }
-        if current === device { current = nil }
+        if current === device {
+            current = nil
+            setSendDevice(nil)
+        }
         choose()
     }
 
@@ -87,6 +142,7 @@ final class HIDKeyboard {
         guard best !== current else { return }
         if let old = current { IOHIDDeviceClose(old, IOOptionBits(kIOHIDOptionsTypeNone)) }
         current = nil
+        setSendDevice(nil)
         deframer = Deframer()
         guard let device = best else { info = nil; onChange?(nil); return }
         let r = IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone))
@@ -96,6 +152,7 @@ final class HIDKeyboard {
             info = nil; onChange?(nil); return
         }
         current = device
+        setSendDevice(device)
         let ctx = Unmanaged.passUnretained(self).toOpaque()
         IOHIDDeviceRegisterInputReportCallback(device, buffer, 128, { ctx, _, _, _, reportID, report, length in
             guard reportID == UInt32(Wire.reportID) else { return }

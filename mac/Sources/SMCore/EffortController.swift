@@ -109,6 +109,8 @@ public struct EffortController: Equatable, Sendable {
     private var quietUntil: Int64 = 0
     /// No readings exist (unknown model): presses move a local counter and nothing is verified.
     private var openLoop = false
+    /// The wait for a press's label change adapts to the latencies seen (never above `axChangeTimeoutMs`).
+    public private(set) var pacing = PressPacing(ceilingMs: EffortController.axChangeTimeoutMs)
 
     public init(levels: Int = 0) { self.levels = max(0, levels) }
 
@@ -127,7 +129,17 @@ public struct EffortController: Equatable, Sendable {
         return i
     }
 
-    public mutating func reset(levels: Int) { self = EffortController(levels: levels) }
+    public mutating func reset(levels: Int) {
+        let kept = pacing   // latencies belong to the machine, not to the model
+        self = EffortController(levels: levels)
+        pacing = kept
+    }
+
+    /// Forward presses still needed from the observed level to the target (nil when either is unknown).
+    public var plannedPresses: Int? {
+        guard let t = target, let o = observed else { return nil }
+        return forwardDistance(from: o, to: t)
+    }
 
     /// For models without a catalog entry: only a local counter is possible, starting unset.
     public mutating func assumeUnset() {
@@ -177,6 +189,7 @@ public struct EffortController: Equatable, Sendable {
         if let w = awaiting {
             guard r != w.baseline else { return .unchanged }
             awaiting = nil
+            if w.kind == .press { pacing.observed(latencyMs: now - w.at) }
             return .changed(from: w.baseline, to: r, latencyMs: now - w.at)
         }
         if previous == nil {
@@ -235,7 +248,7 @@ public struct EffortController: Equatable, Sendable {
 
     private func timeout(for kind: Wait) -> Int64 {
         switch (kind, source) {
-        case (.press, .accessibility): return Self.axChangeTimeoutMs
+        case (.press, .accessibility): return pacing.timeoutMs
         case (.press, .database): return Self.axChangeTimeoutMs
         case (.direct, .accessibility): return Self.axDirectTimeoutMs
         case (.direct, .database): return Self.dbDirectTimeoutMs

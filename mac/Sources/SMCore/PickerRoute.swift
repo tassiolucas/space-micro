@@ -6,7 +6,7 @@ import Foundation
 /// which left every later turn on the visible forward cycle).
 public struct PickerRouteHealth: Equatable, Sendable {
     public static let maxConsecutiveFailures = 3
-    public static let cooldownMs: Int64 = 20_000
+    public static let cooldownMs: Int64 = 5_000
 
     public private(set) var consecutiveFailures = 0
     public private(set) var disabledUntil: Int64?
@@ -106,6 +106,10 @@ public struct PickerOutcome: Equatable, Sendable {
     public var reason: DirectFailReason?
     /// Attempts made (a failed first open of the menus is retried once).
     public var attempts = 0
+    /// The opened picker, node by node, when the rows could not be used (`PickerDump`); empty otherwise.
+    public var dump: [String] = []
+    /// How the value was reached: "inline" (value row in the root menu) or "submenu".
+    public var path: String?
 
     public init() {}
 }

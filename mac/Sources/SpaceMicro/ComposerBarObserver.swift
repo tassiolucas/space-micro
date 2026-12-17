@@ -38,6 +38,11 @@ final class ComposerBarObserver {
     var onTrace: ((EffortTraceEvent, Date) -> Void)?
     /// The cached button died or nothing could be located.
     var onLost: ((String) -> Void)?
+    /// The cached button was not the visible one (off-screen, empty, outside its window) or another composer
+    /// near the focused text was found: the reason, delivered on the main queue.
+    var onStale: ((String) -> Void)?
+    /// Background timings (AX reads, searches) for the sync panel. Set before `start()`.
+    var timings: TimingBoard?
 
     /// A burst of notifications (a streaming answer posts them continuously) reads at most ~40 times a second;
     /// the first one after a quiet moment is read at once.
@@ -54,6 +59,13 @@ final class ComposerBarObserver {
     /// How long an opened menu is remembered for the picker route.
     static let openedMenuTTLms: Int64 = 3000
     static let heartbeatMs: Int64 = 250
+    /// The window containment of the cached button is checked this often (its own frame on every read).
+    static let windowCheckMs: Int64 = 500
+    static let screensRefreshMs: Int64 = 2000
+    /// Walking up from the focused text: at most this many ancestors and nodes.
+    static let nearFocusLevels = 10
+    static let nearFocusMaxNodes = 400
+    static let nearFocusThrottleMs: Int64 = 400
     static let notifications = [
         "AXTitleChanged", "AXValueChanged", "AXExpandedChanged", "AXMenuOpened", "AXMenuClosed",
         "AXFocusedUIElementChanged", "AXSelectedChildrenChanged", "AXFocusedWindowChanged", "AXMainWindowChanged",
@@ -123,6 +135,11 @@ final class ComposerBarObserver {
     /// The run loop (own thread) the AXObserver's source is attached to.
     private let observerRunLoop = ObserverRunLoop()
     private var lastEnsureAttemptAt: Int64 = -1_000_000
+    private var staleThrottle = StaleRelocationThrottle()
+    private var lastWindowCheckAt: Int64 = -1_000_000
+    private var screens: [ScreenRect] = []
+    private var screensAt: Int64 = -1_000_000
+    private var lastNearFocusAt: Int64 = -1_000_000
     static let notRunningRetryMs: Int64 = 500
     static let locateCapMs: Int64 = 8000
 
@@ -189,6 +206,27 @@ final class ComposerBarObserver {
             guard let self else { return }
             self.pendingRelocate = reason
             self.scheduleRead(reason)
+        }
+    }
+
+    /// Reads the bar right away and again at short offsets (`PressReadBurst`), bypassing the coalescing:
+    /// after a press the label change is seen as soon as Cursor shows it, without waiting for a notification.
+    func readBurst(_ reason: String) {
+        for offset in PressReadBurst.offsetsMs {
+            queue.asyncAfter(deadline: .now() + .milliseconds(offset)) { [weak self] in
+                _ = self?.performRead(trigger: reason, publish: true)
+            }
+        }
+    }
+
+    /// Checks that the cached button is still the visible composer's (a press changed nothing on it):
+    /// first the composer around the focused text, then the cached element's frame.
+    func verifyLocation(_ reason: String) {
+        queue.async { [weak self] in
+            guard let self, self.ensureApp() != nil else { return }
+            if self.locateNearFocus(reason: reason) { _ = self.performRead(trigger: reason, publish: true); return }
+            self.lastWindowCheckAt = -1_000_000   // the next read checks the window containment too
+            _ = self.performRead(trigger: reason, publish: true)
         }
     }
 
@@ -312,6 +350,7 @@ final class ComposerBarObserver {
         }
         if located == nil { return nil }   // the watchdog retries the search at its own pace
         let started = DispatchTime.now()
+        defer { timings?.record("ax-read", ms: Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000) }
         var outcome = readLocated()
         if outcome == nil, located == nil {   // the cached button died: look once more right now
             locate(reason: "element-invalid")
@@ -364,13 +403,31 @@ final class ComposerBarObserver {
         DispatchQueue.main.async { [weak self] in self?.onSample?(sample) }
     }
 
-    /// Reads the cached elements. Nil when the button is gone (`located` is cleared) or busy.
+    private static let readNames = [kAXDescriptionAttribute, kAXTitleAttribute, kAXValueAttribute, AXKit.domClassList,
+                                    kAXExpandedAttribute, kAXPositionAttribute, kAXSizeAttribute]
+
+    /// Reads the cached elements. Nil when the button is gone (`located` is cleared) or busy. A button that is
+    /// not the visible one is replaced first (see `isFresh`).
     private func readLocated() -> ComposerBarReading? {
         guard let loc = located else { return nil }
-        let names = [kAXDescriptionAttribute, kAXTitleAttribute, kAXValueAttribute, AXKit.domClassList, kAXExpandedAttribute]
-        let b = AXKit.batch(loc.button, names)
+        let b = AXKit.batch(loc.button, Self.readNames)
         if b.isDead { located = nil; updateStats { $0.located = false }; return nil }
         if b.isBusy || b.values.isEmpty { return nil }
+        let frame = b.values.count == Self.readNames.count ? AXKit.rect(position: b.values[5], size: b.values[6]) : nil
+        if !isFresh(loc, frame: frame) { return readAfterRelocation() }
+        return parse(b, loc)
+    }
+
+    /// Reads the cached button without the freshness check (it was just chosen).
+    private func readLocatedUnchecked() -> ComposerBarReading? {
+        guard let loc = located else { return nil }
+        let b = AXKit.batch(loc.button, Self.readNames)
+        if b.isDead { located = nil; updateStats { $0.located = false }; return nil }
+        if b.isBusy || b.values.isEmpty { return nil }
+        return parse(b, loc)
+    }
+
+    private func parse(_ b: AXKit.Batch, _ loc: Located) -> ComposerBarReading {
         var raw = ComposerBarRaw(classList: b.strings(3) ?? [], description: b.string(0) ?? "", title: b.string(1) ?? "",
                                  value: b.string(2) ?? "", expanded: b.bool(4))
         if raw.description.isEmpty, raw.title.isEmpty, raw.value.isEmpty {
@@ -380,6 +437,95 @@ final class ComposerBarObserver {
         var reading = ComposerBarParser.parse(raw, catalog: catalog)
         reading.modeID = modeDebouncer.filter(reading.modeID)
         return reading
+    }
+
+    // MARK: - Freshness (queue)
+
+    /// Is the cached button the one on screen? Its own frame is checked on every read (free: it comes in the
+    /// same batch), its window's frame every `windowCheckMs`. A stale button triggers a search (throttled)
+    /// that prefers the visible composer; when nothing better exists the cached one stays.
+    private func isFresh(_ loc: Located, frame: ScreenRect?) -> Bool {
+        let now = Self.clockMs()
+        if now - screensAt >= Self.screensRefreshMs {
+            screens = AXKit.screenRects()
+            screensAt = now
+        }
+        var window: ScreenRect?
+        if now - lastWindowCheckAt >= Self.windowCheckMs, let element = loc.window {
+            lastWindowCheckAt = now
+            window = AXKit.frame(element)
+        }
+        guard case .stale(let reason) = BarFreshness.evaluate(frame: frame, window: window, screens: screens) else { return true }
+        guard staleThrottle.allow(now: now) else { return true }   // read it anyway; a new search comes soon
+        emit(.note("STALE bar: \(reason)"))
+        DispatchQueue.main.async { [weak self] in self?.onStale?(reason) }
+        let previous = loc.button
+        if !locateNearFocus(reason: "stale-\(reason)") {
+            locate(reason: "stale-\(reason)", keepOnMiss: true)
+        }
+        // Keep reading the cached button when nothing better exists; read the new one otherwise.
+        guard let current = located else { return false }
+        return AXKit.same(current.button, previous)
+    }
+
+    /// The read after a search replaced a stale button (nil when nothing is located).
+    private func readAfterRelocation() -> ComposerBarReading? {
+        guard located != nil else { return nil }
+        lastWindowCheckAt = Self.clockMs()   // just chosen as the best candidate: no second check now
+        return readLocatedUnchecked()
+    }
+
+    /// The composer around the focused text (the one being typed in): walks up from the focused element,
+    /// searching each ancestor's other children for the trigger class. Bounded; true when it adopted a
+    /// different button than the cached one.
+    @discardableResult
+    private func locateNearFocus(reason: String) -> Bool {
+        guard let app = appElement, let focused: AXUIElement = AXKit.attr(app, kAXFocusedUIElementAttribute) else { return false }
+        lastNearFocusAt = Self.clockMs()
+        let started = DispatchTime.now()
+        defer { timings?.record("ax-near-focus", ms: Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000) }
+        var cameFrom = focused
+        var ancestor = AXKit.parent(focused)
+        var nodes = 0
+        var levels = 0
+        while let current = ancestor, levels < Self.nearFocusLevels, nodes < Self.nearFocusMaxNodes {
+            levels += 1
+            if AXKit.role(current) == kAXWindowRole || AXKit.role(current) == kAXApplicationRole { break }
+            var hits: [AXUIElement] = []
+            var frontier = AXKit.children(current).filter { !AXKit.same($0, cameFrom) }
+            var head = 0
+            while head < frontier.count, nodes < Self.nearFocusMaxNodes {
+                let node = frontier[head]
+                head += 1
+                nodes += 1
+                let b = AXKit.batch(node, [kAXRoleAttribute, AXKit.domClassList])
+                if AXKit.isButtonLike(b.string(0) ?? ""), ComposerBarParser.hasTriggerClass(b.strings(1) ?? []) { hits.append(node) }
+                frontier.append(contentsOf: AXKit.children(node))
+            }
+            if !hits.isEmpty { return adoptNearFocus(hits, reason: reason, nodes: nodes, started: started) }
+            cameFrom = current
+            ancestor = AXKit.parent(current)
+        }
+        return false
+    }
+
+    private func adoptNearFocus(_ hits: [AXUIElement], reason: String, nodes: Int, started: DispatchTime) -> Bool {
+        let candidates = hits.map { BarFreshness.Candidate(frame: AXKit.frame($0), inFocusedWindow: true, nearFocus: true) }
+        guard let best = BarFreshness.best(candidates, screens: screens) else { return false }
+        let button = hits[best]
+        if let current = located?.button, AXKit.same(current, button) { return false }
+        let window: AXUIElement? = AXKit.attr(button, kAXWindowAttribute)
+        let parent = AXKit.parent(button)
+        located = Located(button: button, parent: parent, grandparent: parent.flatMap { AXKit.parent($0) },
+                          window: window, matchedBy: "near-focus")
+        if let window { relocation.found(in: WindowRef(element: window)) }
+        effortGate.reset()
+        modeDebouncer.reset()
+        updateStats { $0.located = true }
+        let ms = Int(Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000)
+        emit(.relocate(reason: "\(reason) scope=near-focus", nodes: nodes, ms: ms, matched: "near-focus"))
+        DispatchQueue.main.async { [weak self] in self?.onStale?("near-focus: \(reason)") }
+        return true
     }
 
     /// Texts of the elements right before the model button, nearest first (the mode chip is one of them).
@@ -495,10 +641,22 @@ final class ComposerBarObserver {
             if Self.windowNotifications.contains(name) {
                 // Only a real change of the focused window can need a search (see `RelocationPolicy`).
                 if name != "AXFocusedUIElementChanged" { self.checkFocusedWindow(now: Self.clockMs()) }
+                else { self.focusMoved() }
                 DispatchQueue.main.async { [weak self] in self?.onWindowEvent?(name) }
             }
             self.scheduleRead(name)
         }
+    }
+
+    /// The focused element changed: when it is a text field (the composer being typed in), make sure the
+    /// cached button is that composer's (the Agents window keeps other agents' composers mounted). Throttled.
+    private func focusMoved() {
+        let now = Self.clockMs()
+        guard now - lastNearFocusAt >= Self.nearFocusThrottleMs, let app = appElement,
+              let focused: AXUIElement = AXKit.attr(app, kAXFocusedUIElementAttribute) else { return }
+        let role = AXKit.role(focused)
+        guard role == kAXTextAreaRole || role == kAXTextFieldRole else { return }
+        locateNearFocus(reason: "focus")
     }
 
     // MARK: - Locating (queue)
@@ -516,7 +674,9 @@ final class ComposerBarObserver {
         return out
     }
 
-    /// Finds the model button: class match first (lowest on screen when several), text fallback second.
+    /// Finds the model button: class match first, text fallback second. Among several class matches the
+    /// visible one in the focused window wins, then the lowest on screen (`BarFreshness.best`); a window
+    /// whose best match is visible ends the walk.
     /// `only` limits the walk to one window; with `keepOnMiss` the cached bar stays when that window has none.
     private func locate(reason: String, only: AXUIElement? = nil, keepOnMiss: Bool = false) {
         let startedMs = Self.clockMs()
@@ -527,15 +687,25 @@ final class ComposerBarObserver {
         var matched = "none"
         defer {
             let scope = only == nil ? "all" : "window"
-            emit(.relocate(reason: "\(reason) scope=\(scope)", nodes: nodes, ms: Int(Date().timeIntervalSince(started) * 1000), matched: matched))
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            timings?.record("ax-locate", ms: Double(ms))
+            emit(.relocate(reason: "\(reason) scope=\(scope)", nodes: nodes, ms: ms, matched: matched))
         }
         guard let app = appElement else { located = nil; return }
+        if startedMs - screensAt >= Self.screensRefreshMs {
+            screens = AXKit.screenRects()
+            screensAt = startedMs
+        }
         let models = catalog
-        var classHit: (button: AXUIElement, window: AXUIElement)?
+        let focusedWindow: AXUIElement? = AXKit.attr(app, kAXFocusedWindowAttribute)
+        var classHits: [(button: AXUIElement, window: AXUIElement)] = []
+        var candidates: [BarFreshness.Candidate] = []
         var fallbackHit: (button: AXUIElement, window: AXUIElement)?
         let windows = only.map { [$0] } ?? orderedWindows(app)
         for window in windows {
-            var bestClass: (element: AXUIElement, y: CGFloat)?
+            let windowFrame = AXKit.frame(window)
+            let inFocused = focusedWindow.map { AXKit.same($0, window) } ?? false
+            let firstInWindow = classHits.count
             var bestFallback: (element: AXUIElement, y: CGFloat)?
             var frontier = [window]
             var head = 0
@@ -548,8 +718,8 @@ final class ComposerBarObserver {
                 let role = b.string(0) ?? ""
                 if AXKit.isButtonLike(role) {
                     if ComposerBarParser.hasTriggerClass(b.strings(1) ?? []) {
-                        let y = AXKit.topY(node)
-                        if bestClass == nil || y > bestClass!.y { bestClass = (node, y) }
+                        classHits.append((node, window))
+                        candidates.append(BarFreshness.Candidate(frame: AXKit.frame(node), window: windowFrame, inFocusedWindow: inFocused))
                     } else if fallbackHit == nil {
                         let text = AXKit.text(node, staticDepth: 2)
                         if !text.isEmpty, ComposerBarParser.looksLikeModelTrigger(text, catalog: models) {
@@ -560,14 +730,19 @@ final class ComposerBarObserver {
                 }
                 frontier.append(contentsOf: AXKit.children(node))
             }
-            if let hit = bestClass { classHit = (hit.element, window); break }
-            if fallbackHit == nil, let hit = bestFallback { fallbackHit = (hit.element, window) }
-            if bestFallback == nil, head >= frontier.count {   // walked completely: this window has no bar
+            let windowCandidates = Array(candidates[firstInWindow...])
+            let visibleHere = windowCandidates.contains {
+                BarFreshness.evaluate(frame: $0.frame, window: $0.window, screens: screens) == .fresh
+            }
+            if visibleHere { break }
+            if classHits.isEmpty, fallbackHit == nil, let hit = bestFallback { fallbackHit = (hit.element, window) }
+            if windowCandidates.isEmpty, bestFallback == nil, head >= frontier.count {   // walked completely: no bar here
                 relocation.noBar(in: WindowRef(element: window), now: Self.clockMs())
             }
             if nodes >= Self.maxLocateNodes { break }
         }
-        guard let chosen = classHit ?? fallbackHit else {
+        let classChoice = BarFreshness.best(candidates, screens: screens).map { classHits[$0] }
+        guard let chosen = classChoice ?? fallbackHit else {
             if let only { relocation.noBar(in: WindowRef(element: only), now: Self.clockMs()) }
             if keepOnMiss, located != nil { return }
             located = nil
@@ -576,10 +751,11 @@ final class ComposerBarObserver {
             return
         }
         relocation.found(in: WindowRef(element: chosen.window))
-        effortGate.reset()
         locateBackoff.recordHit()
+        matched = classChoice != nil ? "class" : "fallback"
+        if let current = located?.button, AXKit.same(current, chosen.button) { return }   // same button: keep its state
+        effortGate.reset()
         modeDebouncer.reset()
-        matched = classHit != nil ? "class" : "fallback"
         let parent = AXKit.parent(chosen.button)
         located = Located(button: chosen.button, parent: parent, grandparent: parent.flatMap { AXKit.parent($0) },
                           window: chosen.window, matchedBy: matched)
