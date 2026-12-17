@@ -56,6 +56,11 @@ final class AppModel: ObservableObject {
     private var lastSentFrame: LightFrame?
     /// How late the 20 ms main loop runs (shown in the sync panel).
     private var loopLag = LoopLagMeter(periodMs: 20)
+    /// Where the main thread's time goes, per subsystem, and the background queues' (sync panel).
+    private let mainTimings = TimingBoard()
+    private let backgroundTimings = TimingBoard()
+    /// The effort log is written here, never on the main thread.
+    private let logQueue = DispatchQueue(label: "space-micro.effort-log", qos: .utility)
     /// A knob run whose first action (direct selection or press) has not gone out yet.
     private var firstActionPending = false
     /// A model change read from the IDE during a knob session waits for the session to end.
@@ -148,7 +153,9 @@ final class AppModel: ObservableObject {
     private let effortLog = EffortLogFile(url: Paths.effortLog)
 
     private func trace(_ event: EffortTraceEvent, at date: Date = Date()) {
-        effortLog.append(EffortTrace.line(event, state: effort.traceState, at: date))
+        let line = EffortTrace.line(event, state: effort.traceState, at: date)
+        let log = effortLog
+        logQueue.async { log.append(line) }
     }
 
     func start() {
@@ -168,7 +175,9 @@ final class AppModel: ObservableObject {
             self.lightsDirty = true
             self.lastHello = 0
         }
-        keyboard.onMessage = { [weak self] json in self?.deviceMessage(json) }
+        keyboard.onMessage = { [weak self] json in self?.mainTimings.measure("device-input") { self?.deviceMessage(json) } }
+        let background = backgroundTimings
+        keyboard.onSent = { ms in background.record("hid-send", ms: ms) }
         keyboard.onPermissionProblem = { [weak self] in
             self?.inputMonitoringOK = false
             _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
@@ -193,7 +202,9 @@ final class AppModel: ObservableObject {
         do { try bridge.start(path: Paths.socket) } catch { note("Falha ao abrir o socket da ponte: \(error)") }
 
         observer.setCatalog(modelCatalog.catalog)
-        observer.onSample = { [weak self] sample in self?.barSample(sample) }
+        observer.timings = backgroundTimings
+        observer.onSample = { [weak self] sample in self?.mainTimings.measure("bar-sample") { self?.barSample(sample) } }
+        observer.onStale = { [weak self] reason in self?.syncEvent(.stale, reason) }
         observer.onWindowEvent = { [weak self] name in self?.pollAgentNow(reason: name) }
         observer.onTrace = { [weak self] event, date in
             self?.trace(event, at: date)
@@ -486,34 +497,48 @@ final class AppModel: ObservableObject {
     private func tick() {
         let t = now()
         loopLag.tick(t)
+        let m = mainTimings
         if device != nil, t - lastHello >= 1000 {
             lastHello = t
             helloID += 1
-            keyboard.send(DeviceCodec.hello(id: helloID, appVersion: Self.version))
+            m.measure("hello") { _ = keyboard.send(DeviceCodec.hello(id: helloID, appVersion: Self.version)) }
         }
-        for intent in interpreter.tick(now: t) { perform(intent) }
-        if let key = pacedKeys.pop(now: t) {
-            sendPaced(key, now: t)
-            if pacedKeys.isEmpty { scheduleQuickSync() }
+        m.measure("input") {
+            for intent in interpreter.tick(now: t) { perform(intent) }
+            if let key = pacedKeys.pop(now: t) {
+                sendPaced(key, now: t)
+                if pacedKeys.isEmpty { scheduleQuickSync() }
+            }
         }
-        refreshIDE(now: t)
-        effortTick(now: t)
-        effortSessionTick(now: t)
-        if t >= pickerSettleUntil, let action = pickerKeys.pop(now: t) { sendPicker(action, now: t) }
-        confirmPickerIfIdle(now: t)
-        if joystick.tick(now: t) != nil { runJoystick(joystickCommand) }
+        m.measure("ide") { refreshIDE(now: t) }
+        m.measure("effort") {
+            effortTick(now: t)
+            effortSessionTick(now: t)
+        }
+        m.measure("picker-joystick") {
+            if t >= pickerSettleUntil, let action = pickerKeys.pop(now: t) { sendPicker(action, now: t) }
+            confirmPickerIfIdle(now: t)
+            if joystick.tick(now: t) != nil { runJoystick(joystickCommand) }
+        }
         if t - lastAXPoll >= 700 {
             lastAXPoll = t
-            accessibilityOK = AXIsProcessTrusted()
+            let trusted = m.measure("ax-trusted") { AXIsProcessTrusted() }
+            if accessibilityOK != trusted { accessibilityOK = trusted }   // no re-render of every view when unchanged
         }
-        if t - lastSnapshotAt >= Self.snapshotEveryMs { refreshSnapshot() }
-        if t - lastAgentPollAt >= Self.agentPollEveryMs { pollAgentNow(reason: "poll") }
-        if t - lastFrontCheckAt >= Self.frontCheckEveryMs { updateFrontmost(now: t) }
-        trackLiveSource(now: t)
-        if !mirror.isBarFresh(now: t), t - lastLiveSyncAt >= Self.dbReconcileEveryMs { syncWithCursor(now: t) }
-        let frameChanged = refreshLightFrame(now: t)
-        if device != nil, lightsDirty || frameChanged || t - lastLightsPush >= 2000 { pushLights(now: t) }
-        publishSyncPanel(now: t)
+        m.measure("db-dispatch") {
+            if t - lastSnapshotAt >= Self.snapshotEveryMs { refreshSnapshot() }
+            if t - lastAgentPollAt >= Self.agentPollEveryMs { pollAgentNow(reason: "poll") }
+        }
+        m.measure("front") { if t - lastFrontCheckAt >= Self.frontCheckEveryMs { updateFrontmost(now: t) } }
+        m.measure("live-source") {
+            trackLiveSource(now: t)
+            if !mirror.isBarFresh(now: t), t - lastLiveSyncAt >= Self.dbReconcileEveryMs { syncWithCursor(now: t) }
+        }
+        m.measure("lights") {
+            let frameChanged = refreshLightFrame(now: t)
+            if device != nil, lightsDirty || frameChanged || t - lastLightsPush >= 2000 { pushLights(now: t) }
+        }
+        m.measure("sync-panel") { publishSyncPanel(now: t) }
     }
 
     // MARK: - Cursor database (conversation titles and selection)
@@ -522,8 +547,9 @@ final class AppModel: ObservableObject {
     private func readSnapshot(_ done: @escaping (CursorSnapshot) -> Void) {
         let store = self.store
         let boundIDs = slots.slots.compactMap { $0.status != .unbound ? $0.conversationID : nil }
+        let background = backgroundTimings
         storeQueue.async {
-            let snap = store.snapshot(boundIDs: boundIDs)
+            let snap = background.measure("db-snapshot") { store.snapshot(boundIDs: boundIDs) }
             DispatchQueue.main.async { done(snap) }
         }
     }
@@ -1010,6 +1036,8 @@ final class AppModel: ObservableObject {
             observer.requestRead("controller-read")
             if !mirror.isBarFresh(now: t), t - lastLiveSyncAt >= Self.effortReadEveryMs { syncWithCursor(now: t, force: true) }
         case .press:
+            // The last press changed nothing on the cached button: make sure it is the visible composer's.
+            if effort.controller.consecutiveNoChange > 0 { observer.verifyLocation("press-no-change") }
             sendPress(now: t)
         case .direct(let level):
             attemptDirect(level: level)
@@ -1211,8 +1239,9 @@ final class AppModel: ObservableObject {
         guard drivesCursor, !agentPollInFlight else { return }
         agentPollInFlight = true
         let store = self.store
+        let background = backgroundTimings
         agentQueue.async { [weak self] in
-            let read = store.selectedAgent()
+            let read = background.measure("db-agent") { store.selectedAgent() }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.agentPollInFlight = false
@@ -1273,6 +1302,7 @@ final class AppModel: ObservableObject {
         let number = effort.controller.presses
         sync.route = "cycle"
         syncEvent(.action, "press #\(number)" + restToAction(now: t))
+        observer.readBurst("press")   // see the label change at once, not on the next notification
         guard bridge.supportsCycleN else {
             trace(.press(number: number, route: "keystroke (extension without cycleN)"))
             keystrokePress()
@@ -1383,6 +1413,7 @@ final class AppModel: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     for step in outcome.steps { self.trace(.direct(route: "axPicker", detail: step)) }
+                    if !outcome.dump.isEmpty { self.recordPickerDump(outcome) }
                     guard generation == self.directGeneration else {
                         self.trace(.direct(route: "axPicker", detail: "answer dropped: the agent or model changed while it ran"))
                         return
@@ -1406,6 +1437,13 @@ final class AppModel: ObservableObject {
         case .step:
             break
         }
+    }
+
+    /// The picker's rows could not be used: keep the dump for the sync panel ("Copiar") and the log.
+    private func recordPickerDump(_ outcome: PickerOutcome) {
+        sync.pickerDump = outcome.dump
+        syncEvent(.pickerDump, "\(outcome.reason?.rawValue ?? "?"): \(outcome.dump.count) nodes (seção PICKER-DUMP)")
+        for line in outcome.dump { trace(.direct(route: "axPicker", detail: "PICKER-DUMP " + line)) }
     }
 
     /// A direct route reported success: now confirm it by watching the label (a mismatch falls to presses).
@@ -1441,7 +1479,8 @@ final class AppModel: ObservableObject {
     /// The effort shown changed: the ring eases to the new level's colour on the next frame (it always
     /// shows the current effort, so there is no separate flash). `flash` = a change made in the IDE: noted.
     private func effortChanged(flash: Bool) {
-        effortSummary = effort.summary
+        let summary = effort.summary
+        if effortSummary != summary { effortSummary = summary }   // no re-render of every view when unchanged
         lightsDirty = true
         guard flash, let rgb = effortRGB else { return }
         trace(.ring(rgb: rgb, reason: "effort \(effort.summary ?? "?")"))
@@ -1803,6 +1842,13 @@ final class AppModel: ObservableObject {
         d.axAttached = stats.attached && stats.located
         d.relocationsPerMin = stats.relocationsPerMin
         d.mainLagMs = loopLag.maxLagMs(now: t)
+        d.mainSections = mainTimings.summary()
+        d.offMainSections = backgroundTimings.summary()
+        let outbox = keyboard.outboxStats
+        d.outboxPending = outbox.pending
+        d.outboxCoalesced = outbox.coalesced
+        d.plannedPresses = effort.controller.plannedPresses
+        d.pressTimeoutMs = effort.controller.pacing.timeoutMs
         d.axNotifications = stats.notifications
         d.lastNotificationAtMs = stats.lastNotificationAt
         d.pollHz = observer.pollHz
@@ -1833,7 +1879,9 @@ final class AppModel: ObservableObject {
     /// Diagnóstico: copies the sync panel's fields and the last lines of the effort trace to the clipboard.
     func copyEffortLog() {
         let t = now()
-        let text = makeSyncDiagnostics(now: t).logText(now: t, traceTail: effortLog.tail(lines: 200))
+        let log = effortLog
+        let tail = logQueue.sync { log.tail(lines: 200) }   // after the lines still queued
+        let text = makeSyncDiagnostics(now: t).logText(now: t, traceTail: tail)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         note(EffortDiagnosticsStrings.logCopied)

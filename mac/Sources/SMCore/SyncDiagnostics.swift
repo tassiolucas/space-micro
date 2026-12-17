@@ -14,6 +14,8 @@ public enum SyncEventKind: String, Equatable, Sendable {
     case directFail = "DIRECT-FAIL"
     case agent = "AGENT"
     case ide = "IDE"
+    case pickerDump = "PICKER-DUMP"
+    case stale = "STALE-BAR"
 }
 
 public struct SyncEvent: Equatable, Sendable {
@@ -62,6 +64,13 @@ public struct SyncDiagnostics: Equatable, Sendable {
     public var relocationsPerMin = 0
     /// Worst lateness of the app's main loop in the last seconds (a stalled main thread delays the knob).
     public var mainLagMs: Int64 = 0
+    /// Worst time per main-thread subsystem in the last seconds ("hid 312 · log 4"), from `SectionTimings`.
+    public var mainSections = "-"
+    /// Worst time per background subsystem (AX reads, searches, database, keyboard link).
+    public var offMainSections = "-"
+    /// Keyboard messages waiting to be sent, and how many were replaced by newer ones.
+    public var outboxPending = 0
+    public var outboxCoalesced = 0
     public var barText: String?
     public var barModel: String?
     public var barEffort: String?
@@ -79,6 +88,12 @@ public struct SyncDiagnostics: Equatable, Sendable {
     public var route = "-"
     public var presses = 0
     public var pickerOpen = false
+    /// Forward presses still needed when cycling (nil = not cycling or unknown).
+    public var plannedPresses: Int?
+    /// The wait for a press's label change right now (adapts to the latencies seen).
+    public var pressTimeoutMs: Int64?
+    /// The last picker the direct route could not use, node by node (`PickerDump`); empty = none.
+    public var pickerDump: [String] = []
     // Readings
     public var ideEffort: String?
     public var ideEffortAtMs: Int64?
@@ -120,13 +135,16 @@ public struct SyncDiagnostics: Equatable, Sendable {
         out.append(S.sectionLive)
         out.append("  \(S.axObserver): \(Self.yesNo(axAttached))  \(S.notifications)=\(axNotifications)  \(S.lastNotification)=\(Self.age(lastNotificationAtMs, now: now))  poll=\(String(format: "%.1f", pollHz)) Hz")
         out.append("  \(S.relocations): \(relocationsPerMin)/min  \(S.mainLag)=\(mainLagMs) ms")
+        out.append("  \(S.mainSections): \(mainSections)")
+        out.append("  \(S.offMainSections): \(offMainSections)")
+        out.append("  \(S.outbox): \(outboxPending)  \(S.coalesced)=\(outboxCoalesced)")
         out.append("  \(S.bar): '\(Self.value(barText))'")
         out.append("  \(S.parsed): model=\(Self.value(barModel))  effort=\(Self.value(barEffort))  mode=\(Self.value(barMode))")
         out.append("  \(S.agent): \(Self.value(selectedAgentID))")
         out.append(S.sectionKnob)
         out.append("  \(S.session): \(Self.yesNo(sessionActive))  ticks=\(ticks)  \(S.target)=\(Self.value(targetLevel))  \(S.knobTurning)=\(Self.yesNo(knobTurning))")
         out.append("  \(S.authority): \(authority)  \(S.route)=\(route)  \(S.presses)=\(presses)  \(S.pickerOpen)=\(Self.yesNo(pickerOpen))")
-        out.append("  \(S.restToAction): \(restToActionMs.map { "\($0) ms" } ?? "-")")
+        out.append("  \(S.restToAction): \(restToActionMs.map { "\($0) ms" } ?? "-")  \(S.plannedPresses)=\(plannedPresses.map { String($0) } ?? "-")  \(S.pressTimeout)=\(pressTimeoutMs.map { "\($0) ms" } ?? "-")")
         out.append(S.sectionReadings)
         out.append("  \(S.ideRead): \(Self.value(ideEffort))  (\(Self.age(ideEffortAtMs, now: now)))")
         out.append("  \(S.dbRead): \(Self.value(dbEffort))  (\(Self.age(dbEffortAtMs, now: now)))")
@@ -137,6 +155,10 @@ public struct SyncDiagnostics: Equatable, Sendable {
         for event in log.events.reversed() {
             out.append("  " + Self.leftPad("\(event.atMs)", 10) + " ms  -" + Self.leftPad("\(max(0, now - event.atMs))", 6)
                        + " ms  " + event.kind.rawValue.padding(toLength: 12, withPad: " ", startingAt: 0) + " " + event.detail)
+        }
+        if !pickerDump.isEmpty {
+            out.append(S.sectionPickerDump)
+            out.append(contentsOf: pickerDump.map { "  " + $0 })
         }
         return out
     }
@@ -176,6 +198,13 @@ public enum SyncDiagnosticsStrings {
     public static let restToAction = "knob parado → 1ª ação"
     public static let relocations = "buscas da barra"
     public static let mainLag = "atraso do laço principal"
+    public static let mainSections = "tempo no principal (pior em 5 s, ms)"
+    public static let offMainSections = "fora do principal (pior em 5 s, ms)"
+    public static let outbox = "fila do teclado"
+    public static let coalesced = "substituídas"
+    public static let plannedPresses = "toques previstos"
+    public static let pressTimeout = "espera por toque"
+    public static let sectionPickerDump = "PICKER-DUMP (último seletor que a rota direta não conseguiu usar)"
     public static let authority = "autoridade"
     public static let route = "rota"
     public static let presses = "toques"

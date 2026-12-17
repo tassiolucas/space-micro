@@ -3,24 +3,24 @@ import SwiftUI
 import SMCore
 
 /// State of the live sync panel. Kept apart from `AppModel` so the 10 Hz updates only re-render the panel,
-/// never the configuration window.
+/// never the configuration window. Only the rendered text is published, and only when it changed.
 final class SyncPanelModel: ObservableObject {
     static let refreshMs: Int64 = 100
 
-    @Published private(set) var diagnostics = SyncDiagnostics()
-    @Published private(set) var now: Int64 = 0
+    @Published private(set) var text = ""
     @Published var visible = false {
         didSet { visible ? SyncPanelWindow.shared.show(self) : SyncPanelWindow.shared.hide() }
     }
     var onCopy: (() -> Void)?
 
     func update(_ diagnostics: SyncDiagnostics, now: Int64) {
-        self.diagnostics = diagnostics
-        self.now = now
+        let next = diagnostics.lines(now: now).joined(separator: "\n")
+        if next != text { text = next }
     }
 }
 
-/// Large monospace view of every sync field (the PO films it).
+/// Large monospace view of every sync field (the PO films it). The text lives in an AppKit text view:
+/// replacing its string 10 times a second is far cheaper than SwiftUI laying out a selectable `Text`.
 struct SyncPanelView: View {
     @ObservedObject var panel: SyncPanelModel
     @State private var floating = true
@@ -34,15 +34,38 @@ struct SyncPanelView: View {
                     .onChange(of: floating) { _, on in SyncPanelWindow.shared.setFloating(on) }
                 Button(SyncDiagnosticsStrings.copy) { panel.onCopy?() }
             }
-            ScrollView {
-                Text(panel.diagnostics.lines(now: panel.now).joined(separator: "\n"))
-                    .font(.system(size: 15, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            SyncPanelTextView(text: panel.text)
         }
         .padding(12)
         .frame(minWidth: 760, minHeight: 640)
+    }
+}
+
+/// A read-only, selectable, scrolling NSTextView that only touches its storage when the text changed.
+struct SyncPanelTextView: NSViewRepresentable {
+    let text: String
+    static let font = NSFont.monospacedSystemFont(ofSize: 15, weight: .regular)
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        if let view = scroll.documentView as? NSTextView {
+            view.isEditable = false
+            view.isSelectable = true
+            view.drawsBackground = false
+            view.font = Self.font
+            view.textContainerInset = .zero
+        }
+        scroll.drawsBackground = false
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let view = scroll.documentView as? NSTextView, view.string != text else { return }
+        // Keep a selection the user is making (to copy a line) instead of resetting it 10 times a second.
+        guard view.selectedRange().length == 0 else { return }
+        view.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: [
+            .font: Self.font, .foregroundColor: NSColor.labelColor,
+        ]))
     }
 }
 

@@ -1,5 +1,6 @@
 import ApplicationServices
 import Foundation
+import SMCore
 
 /// Small Accessibility helpers shared by the composer bar observer and the picker route.
 /// Everything here is thread-safe to call from any queue (the AX API is).
@@ -87,4 +88,36 @@ enum AXKit {
     }
 
     static func same(_ a: AXUIElement, _ b: AXUIElement) -> Bool { CFEqual(a, b) }
+}
+
+extension AXKit {
+    /// A frame from a position value and a size value (as read in a batch); nil when either is missing.
+    static func rect(position: Any?, size: Any?) -> ScreenRect? {
+        guard let position, let size, CFGetTypeID(position as CFTypeRef) == AXValueGetTypeID(),
+              CFGetTypeID(size as CFTypeRef) == AXValueGetTypeID() else { return nil }
+        var point = CGPoint.zero
+        var extent = CGSize.zero
+        guard AXValueGetValue(position as! AXValue, .cgPoint, &point),
+              AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }
+        return ScreenRect(x: Double(point.x), y: Double(point.y), width: Double(extent.width), height: Double(extent.height))
+    }
+
+    /// The element's on-screen frame (one batched read).
+    static func frame(_ el: AXUIElement) -> ScreenRect? {
+        let b = batch(el, [kAXPositionAttribute, kAXSizeAttribute])
+        guard b.values.count == 2 else { return nil }
+        return rect(position: b.values[0], size: b.values[1])
+    }
+
+    /// The active displays in global coordinates (top-left origin, like Accessibility). Thread-safe.
+    static func screenRects() -> [ScreenRect] {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return [] }
+        return ids.prefix(Int(count)).map { id in
+            let b = CGDisplayBounds(id)
+            return ScreenRect(x: Double(b.origin.x), y: Double(b.origin.y), width: Double(b.width), height: Double(b.height))
+        }
+    }
 }
