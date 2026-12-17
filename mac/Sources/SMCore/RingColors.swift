@@ -39,6 +39,12 @@ public struct RingColors: Codable, Equatable, Sendable {
         return model.flatMap { modelEfforts[$0]?[key] } ?? efforts[key]
     }
 
+    /// Ring colour of the effort level `tracker` shows (the knob's target during a session, the observed level
+    /// otherwise): the colour configured for its value (per model, then the default), else the level ramp.
+    public func effortRGB(of tracker: EffortTracker, model: String?) -> UInt32? {
+        tracker.currentValue.flatMap { effort($0, model: model) } ?? tracker.rgb
+    }
+
     public func hasModelColors(_ model: String) -> Bool { !(modelEfforts[model]?.isEmpty ?? true) }
 
     public mutating func setEffort(_ rgb: UInt32, for value: String, model: String?) {

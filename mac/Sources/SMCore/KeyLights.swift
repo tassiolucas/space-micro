@@ -30,10 +30,10 @@ public enum KeyLights {
         slots.lights(colors: colors)
     }
 
-    /// The base ring shows the current effort level's colour (the knob's value) at all times; a profile
-    /// with a fixed ring colour shows that instead. Off only when there is nothing to show (no effort).
-    public static func ring(profile: Profile, effortRGB: UInt32?) -> LightSpec {
-        guard let rgb = profile.ringRGB ?? effortRGB else { return .off }
+    /// The base ring shows the current effort level's colour (the knob's target during a session, the
+    /// observed level otherwise) at all times (decision 3). Off only when there is nothing to show (no effort).
+    public static func ring(effortRGB: UInt32?) -> LightSpec {
+        guard let rgb = effortRGB else { return .off }
         return LightSpec(rgb: rgb, brightness: ringBrightness)
     }
 }

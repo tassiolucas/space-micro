@@ -50,7 +50,7 @@ public struct ProfileEditor: Equatable, Sendable {
         switch control {
         case .key(let i): return profile.assignment(forKey: i) != factory.assignment(forKey: i)
         case .knob: return profile.knobPress != factory.knobPress
-        case .ring: return profile.ringRGB != nil
+        case .ring: return false   // the ring always shows the effort colour (decision 3)
         case .joystick: return profile.joystick != factory.joystick
         case .touch: return false
         }
@@ -58,9 +58,9 @@ public struct ProfileEditor: Equatable, Sendable {
 
     public func joystickAssignment(_ direction: JoyDirection) -> KeyAssignment? { profile.joystick[direction] }
 
-    /// Colour chosen for a control; nil = none chosen (automatic for the ring, live status for agent keys).
+    /// Colour chosen for a control; nil = none chosen (always for the ring: it shows the effort colour).
     public func chosenColor(for control: ControlID) -> UInt32? {
-        control == .ring ? profile.ringRGB : assignment(for: control)?.rgb
+        control == .ring ? nil : assignment(for: control)?.rgb
     }
 
     // MARK: Editing
@@ -77,11 +77,10 @@ public struct ProfileEditor: Equatable, Sendable {
         return String(trimmed.prefix(maxNameLength))
     }
 
-    /// nil colour on a key = automatic/off; on the ring = back to showing the effort colour.
+    /// nil colour on a key = automatic/off. The ring has no colour of its own (it shows the effort colour).
     public mutating func setColor(_ rgb: UInt32?, for control: ControlID) {
         let value = rgb.map { $0 & 0xFFFFFF }
         switch control {
-        case .ring: update { $0.ringRGB = value }
         case .key(let i): updateKey(i) { $0.rgb = value }
         default: break
         }
@@ -136,9 +135,8 @@ public struct ProfileEditor: Equatable, Sendable {
         case .key(let i):
             if let original = factory.assignment(forKey: i) { updateKey(i) { $0 = original } }
         case .knob: update { $0.knobPress = factory.knobPress }
-        case .ring: update { $0.ringRGB = nil }
         case .joystick: update { $0.joystick = factory.joystick }
-        case .touch: break
+        case .ring, .touch: break
         }
     }
 

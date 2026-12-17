@@ -9,16 +9,27 @@ final class ProfileMigrationV2Tests: XCTestCase {
         let loaded = ProfileStore.load(Data(json.utf8))
         XCTAssertTrue(loaded.migrated)
         XCTAssertEqual(loaded.set.version, ProfileSet.currentVersion)
-        XCTAssertNil(loaded.set.profiles[0].ringRGB)
         XCTAssertEqual(loaded.set.profiles[0].name, "A")
     }
 
-    func testRingColourSurvivesARoundTrip() throws {
-        var set = ProfileSet.default
-        set.profiles[2].ringRGB = 0x8B5CF6
-        let loaded = ProfileStore.load(try ProfileStore.encode(set))
-        XCTAssertEqual(loaded.set.profiles[2].ringRGB, 0x8B5CF6)
+    func testCurrentFileRoundTripsWithoutMigration() throws {
+        let loaded = ProfileStore.load(try ProfileStore.encode(.default))
+        XCTAssertEqual(loaded.set, .default)
         XCTAssertFalse(loaded.migrated)
+    }
+
+    /// Field bug (16/12/2026): a v5 profiles.json still carried `"ringRGB": 16777215` from the old ring colour
+    /// picker, so the ring stayed white whatever the effort. The stale colour is dropped and the file re-saved.
+    func testStaleFixedRingColourIsDroppedAndTheFileIsResaved() throws {
+        let profile = #"{"name":"A","keys":[],"knobPress":{"action":"enter"},"ringRGB":16777215}"#
+        let json = #"{"version":5,"profiles":[\#(profile),\#(profile),\#(profile)]}"#
+        let loaded = ProfileStore.load(Data(json.utf8))
+        XCTAssertTrue(loaded.migrated, "re-saved so the stale key leaves the file")
+        let text = String(decoding: try ProfileStore.encode(loaded.set), as: UTF8.self)
+        XCTAssertFalse(text.contains("ringRGB"))
+        for p in loaded.set.profiles {
+            XCTAssertEqual(LightFrameBuilder.frame(LightState(profile: p, slots: SlotManager(), effortRGB: 0x22C55E)).ringRGB, 0x22C55E)
+        }
     }
 }
 
@@ -52,11 +63,8 @@ final class KeyLightsProfileColourTests: XCTestCase {
     }
 
     func testBaseRingShowsTheEffortColour() {
-        var p = Profile.cursorDefault(name: "p")
-        XCTAssertEqual(KeyLights.ring(profile: p, effortRGB: 0x3B82F6), LightSpec(rgb: 0x3B82F6, brightness: KeyLights.ringBrightness))
-        XCTAssertEqual(KeyLights.ring(profile: p, effortRGB: nil), .off, "no effort: nothing to show")
-        p.ringRGB = 0x8B5CF6
-        XCTAssertEqual(KeyLights.ring(profile: p, effortRGB: 0x3B82F6).rgb, 0x8B5CF6, "a fixed profile colour wins")
+        XCTAssertEqual(KeyLights.ring(effortRGB: 0x3B82F6), LightSpec(rgb: 0x3B82F6, brightness: KeyLights.ringBrightness))
+        XCTAssertEqual(KeyLights.ring(effortRGB: nil), .off, "no effort: nothing to show")
     }
 }
 
@@ -182,17 +190,16 @@ final class ProfileEditorTests: XCTestCase {
         XCTAssertFalse(e.isCustomized(.key(8)))
     }
 
-    func testRingOverrideAndRestoreDefault() {
+    func testRingHasNoColourOfItsOwn() {
         var e = editor()
+        let before = e.profile
         XCTAssertNil(e.chosenColor(for: .ring))
         e.setColor(0x06B6D4, for: .ring)
-        XCTAssertEqual(e.profile.ringRGB, 0x06B6D4)
-        XCTAssertTrue(e.isCustomized(.ring))
+        XCTAssertEqual(e.profile, before, "the ring always shows the effort colour")
+        XCTAssertNil(e.chosenColor(for: .ring))
+        XCTAssertFalse(e.isCustomized(.ring))
         e.reset(.ring)
-        XCTAssertNil(e.profile.ringRGB)
-        e.setColor(0x06B6D4, for: .ring)
-        e.setColor(nil, for: .ring)
-        XCTAssertNil(e.profile.ringRGB)
+        XCTAssertEqual(e.profile, before)
     }
 
     func testColourIsMaskedTo24Bits() {

@@ -152,30 +152,27 @@ public struct Profile: Codable, Equatable, Sendable {
     public var name: String
     public var keys: [KeyAssignment]
     public var knobPress: KeyAssignment
-    /// Fixed colour of the base LED ring (format v2), set only when the user picks one in the configuration
-    /// window. nil (the default and every migrated profile) = the ring shows the current effort colour.
-    public var ringRGB: UInt32?
+    // No ring colour here: the base ring always shows the effort colour (decision 3). Files up to v5 could
+    // carry a fixed `ringRGB` (the old ring colour picker); it is ignored on load and dropped on save.
     public var joystick: JoystickBinds
     /// The IDE this profile drives (what the keys act on).
     public var ide: IDETarget
 
-    public init(name: String, keys: [KeyAssignment], knobPress: KeyAssignment, ringRGB: UInt32? = nil,
+    public init(name: String, keys: [KeyAssignment], knobPress: KeyAssignment,
                 joystick: JoystickBinds = .factory, ide: IDETarget = .cursor) {
         self.name = name
         self.keys = Profile.normalized(keys)
         self.knobPress = knobPress
-        self.ringRGB = ringRGB
         self.joystick = joystick
         self.ide = ide
     }
 
-    private enum CodingKeys: String, CodingKey { case name, keys, knobPress, ringRGB, joystick, ide }
+    private enum CodingKeys: String, CodingKey { case name, keys, knobPress, joystick, ide }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(name: try c.decode(String.self, forKey: .name),
                   keys: try c.decode([KeyAssignment].self, forKey: .keys),
                   knobPress: try c.decode(KeyAssignment.self, forKey: .knobPress),
-                  ringRGB: try c.decodeIfPresent(UInt32.self, forKey: .ringRGB),
                   joystick: try c.decodeIfPresent(JoystickBinds.self, forKey: .joystick) ?? .factory,
                   ide: try c.decodeIfPresent(IDETarget.self, forKey: .ide) ?? .cursor)
     }
@@ -265,7 +262,8 @@ public struct Profile: Codable, Equatable, Sendable {
 
 /// The three profiles of the device (firmware slots 1...3) and the file format that stores them.
 public struct ProfileSet: Codable, Equatable, Sendable {
-    public static let currentVersion = 5
+    /// v6: the fixed ring colour (`ringRGB`) is gone; the ring always shows the effort colour.
+    public static let currentVersion = 6
     public static let profileCount = 3
 
     public var version: Int
@@ -314,7 +312,7 @@ public enum ProfileStore {
         }
         if decoded.version > ProfileSet.currentVersion { return Loaded(set: .default, migrated: true) }
         // Decoding bypasses the initializers: rebuild so there are always 3 profiles of 13 keys.
-        let rebuilt = decoded.profiles.map { Profile(name: $0.name, keys: $0.keys, knobPress: $0.knobPress, ringRGB: $0.ringRGB, joystick: $0.joystick, ide: $0.ide) }
+        let rebuilt = decoded.profiles.map { Profile(name: $0.name, keys: $0.keys, knobPress: $0.knobPress, joystick: $0.joystick, ide: $0.ide) }
             .map { decoded.version < 5 ? $0.migratedToV5() : $0 }
         let set = ProfileSet(profiles: rebuilt)
         let migrated = decoded.version < ProfileSet.currentVersion || decoded.profiles.count != ProfileSet.profileCount

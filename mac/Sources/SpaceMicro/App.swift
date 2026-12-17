@@ -18,8 +18,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
     private var statusItem: StatusItemController?
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // No window comes back by itself: neither macOS state restoration nor a relaunch reopens the
+        // configuration window (field bug: it appeared behind the sync panel uninvited).
+        UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         model.start()
         statusItem = StatusItemController(model: model)
     }
+
+    /// Opening the app again (Finder, Spotlight, `open`) must not make SwiftUI show a window: the
+    /// configuration window opens only from the menu-bar panel.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { false }
 }

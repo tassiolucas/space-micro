@@ -83,19 +83,16 @@ final class LightFrameTests: XCTestCase {
         XCTAssertEqual(flash.ring.brightness, 1.0)
     }
 
-    /// Product rule: the ring shows the effort colour. Only a colour the user picked for the ring wins.
+    /// Product rule (decision 3): the ring always shows the effort colour.
     func testShippedAndMigratedProfilesLetTheEffortColourShow() {
         let legacy = Data(#"{"version":1,"profiles":[{"name":"A","keys":[],"knobPress":{"action":"enter"}}]}"#.utf8)
         let sets = [ProfileSet.default, ProfileStore.load(nil).set, ProfileStore.load(legacy).set]
         for set in sets {
             for p in set.profiles {
                 let ring = LightFrameBuilder.frame(LightState(profile: p, slots: SlotManager(), effortRGB: 0xEF4444)).ring
-                XCTAssertEqual(ring.rgb, 0xEF4444, "\(p.name): no fixed ring colour unless the user chose one")
+                XCTAssertEqual(ring.rgb, 0xEF4444, "\(p.name): no fixed ring colour")
             }
         }
-        var chosen = profile
-        chosen.ringRGB = 0x8B5CF6
-        XCTAssertEqual(LightFrameBuilder.frame(LightState(profile: chosen, slots: SlotManager(), effortRGB: 0xEF4444)).ringRGB, 0x8B5CF6)
     }
 
     func testAgentKeysAlwaysShowTheirStatus() {

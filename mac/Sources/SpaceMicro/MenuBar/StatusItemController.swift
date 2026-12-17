@@ -168,7 +168,9 @@ final class FittingHostingView: NSHostingView<AnyView> {
 }
 
 /// The configuration window, opened from the panel (no SwiftUI `Window` scene: the status item is AppKit).
-final class ConfigWindowController {
+/// It exists only between an explicit "Abrir configuração" and its close: closing drops it, and it is never
+/// restored by macOS, so nothing else (the sync panel, an app activation, a relaunch) can bring it back.
+final class ConfigWindowController: NSObject, NSWindowDelegate {
     static let shared = ConfigWindowController()
     private var window: NSWindow?
 
@@ -179,10 +181,18 @@ final class ConfigWindowController {
             w.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             w.setContentSize(NSSize(width: 1100, height: 720))
             w.isReleasedWhenClosed = false
+            w.isRestorable = false
+            w.delegate = self
             w.center()
             window = w
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === window else { return }
+        window?.delegate = nil
+        window = nil
     }
 }
